@@ -5,17 +5,23 @@ rear + `OV5675` front cameras. Built on top of postmarketOS's generic `msm8953`
 port (`device-qcom-msm8953` + `linux-postmarketos-qcom-msm8953` `7.1.3-msm8953`),
 booted through `lk2nd-msm8953`.
 
-## Booting
+## Booting & Installation
 
-`lk2nd` sits on `boot` and chain-loads the ext2 boot partition inside `userdata`
-via `extlinux.conf`. A stock phone needs bootloader unlock (`fastboot oem unlock`)
-and `lk2nd` flashed once:
+`lk2nd` (`lk2nd-msm8953`) sits on `boot` and chain-loads the ext2 boot partition
+inside `userdata` via `extlinux.conf`. On a stock phone, unlock the bootloader,
+build the GSI + `xiaomi-rosy` image with `ztConflo` (`--registry` and
+`--ztos-src` pointing at this repository's `port/xiaomi-rosy` branch), then
+flash `lk2nd` once and `rootfs.img` to `userdata`:
 
 ```sh
-fastboot flash boot lk2nd-msm8953.img
+fastboot flash boot lk2nd.img
 fastboot -S 256M flash userdata rootfs.img
 fastboot reboot
 ```
+
+For the full step-by-step build, flashing, first-boot SSH, userspace helper
+compilation (`aw87319` + `ztoscorenetworkingd-mm`), and troubleshooting guide, see
+the `install.markdown` section in [`../../docs/devices/xiaomi-rosy/device.json`](../../docs/devices/xiaomi-rosy/device.json).
 
 ## What works
 
