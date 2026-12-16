@@ -50,7 +50,7 @@ binder = "none"
 gralloc = "gbm"
 
 [userspace]
-daemons = ["rmtfs", "aw87319", "zrn-bluetooth", "bluetooth", "ztos-fastcharge", "ztos-gpu-tuning", "ztoscorenetworking-modem", "ztoscorenetworking"]
+daemons = ["msm-firmware-loader", "msm-firmware-loader-unpack", "rmtfs", "wifi-nonht", "aw87319", "zrn-bluetooth", "bluetooth", "ztos-bt-agent", "zrn-flash", "zrn-camera", "ztos-fastcharge", "ztos-gpu-tuning", "ztos-memory-policy", "ztoscorenetworking-modem", "ztoscorenetworking"]
 
 [ztmetro]
 # 720 px wide: 1.67x scale

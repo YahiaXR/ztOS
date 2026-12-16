@@ -1,0 +1,12 @@
+[Unit]
+Description=Wi-Fi (wpa_supplicant, HT disabled) for wcn36xx
+After=systemd-networkd.service
+Wants=systemd-networkd.service
+
+[Service]
+ExecStart=/usr/local/bin/wifi-nonht.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,152 @@
+--- a/arch/arm64/boot/dts/qcom/sdm450-xiaomi-rosy.dts
++++ b/arch/arm64/boot/dts/qcom/sdm450-xiaomi-rosy.dts
+@@ -83,6 +83,15 @@
+ 	vdda-supply = <&pm8953_s3>;
+ 
+ 	ports {
++		port@0 {
++			reg = <0>;
++			csiphy0_ep: endpoint {
++				clock-lanes = <7>;
++				data-lanes = <0 1 2 3>;
++				remote-endpoint = <&rear_cam_ep>;
++			};
++		};
++
+ 		port@2 {
+ 			reg = <2>;
+ 			csiphy2_ep: endpoint {
+@@ -104,6 +113,41 @@
+ 	status = "okay";
+ };
+ 
++&cci_i2c0 {
++	camera-sensor@1a { // Rear camera (imx486)
++		compatible = "sony,imx486";
++
++		reg = <0x1a>;
++
++		clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
++		assigned-clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
++		assigned-clock-rates = <24000000>;
++		clock-frequency = <24000000>;
++
++		pinctrl-0 = <&cam_sensor_rear_default>;
++		pinctrl-names = "default";
++
++		reset-gpios = <&tlmm 40 GPIO_ACTIVE_LOW>;
++
++		avdd-supply = <&pm8953_l22>;
++		dvdd-supply = <&pm8953_l2>;
++		dovdd-supply = <&pm8953_l6>;
++		vaf-supply = <&pm8953_l17>;
++		orientation = <1>;
++		rotation = <90>;
++
++		status = "okay";
++
++		port {
++			rear_cam_ep: endpoint {
++				data-lanes = <0 1 2 3>;
++				remote-endpoint = <&csiphy0_ep>;
++				link-frequencies = /bits/ 64 <624000000 252000000>;
++			};
++		};
++	};
++};
++
+ &cci_i2c1 {
+ 	camera-sensor@36 { // Front camera
+ 		compatible = "ovti,ov5675";
+@@ -146,10 +190,25 @@
+ 	firmware-name = "qcom/msm8953/xiaomi/rosy/a506_zap.mdt";
+ };
+ 
++&i2c_8 {
++	status = "okay";
++
++	audio-amplifier@58 {
++		compatible = "awinic,aw87319";
++		reg = <0x58>;
++		status = "okay";
++	};
++};
++
+ &panel {
+ 	compatible = "xiaomi,rosy-panel";
+ };
+ 
++&pm8953_l2 {
++	regulator-min-microvolt = <1200000>;
++	regulator-max-microvolt = <1225000>;
++};
++
+ &pm8953_l23 {
+ 	regulator-min-microvolt = <1200000>;
+ 	regulator-max-microvolt = <1225000>;
+@@ -206,6 +265,13 @@
+ 		function = "gpio";
+ 		bias-disable;
+ 		drive-strength = <2>;
++	};
++
++	cam_sensor_rear_default: cam-sensor-rear-default {
++		pins = "gpio40";
++		function = "gpio";
++		bias-disable;
++		drive-strength = <2>;
+ 	};
+ };
+ 
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -203,6 +203,15 @@
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called imx258.
+ 
++config VIDEO_IMX486
++	tristate "Sony IMX486 sensor support"
++	help
++	  This is a Video4Linux2 sensor driver for the Sony
++	  IMX486 12MP camera sensor.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called imx486.
++
+ config VIDEO_IMX274
+ 	tristate "Sony IMX274 sensor support"
+ 	select REGMAP_I2C
+@@ -605,6 +614,15 @@
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called ov5675.
+ 
++config VIDEO_OV12A10
++	tristate "OmniVision OV12A10 sensor support"
++	help
++	  This is a Video4Linux2 sensor driver for the OmniVision
++	  OV12A10 12MP camera sensor.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called ov12a10.
++
+ config VIDEO_OV5693
+ 	tristate "OmniVision OV5693 sensor support"
+ 	select V4L2_CCI_I2C
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -51,6 +51,7 @@
+ obj-$(CONFIG_VIDEO_IMX214) += imx214.o
+ obj-$(CONFIG_VIDEO_IMX219) += imx219.o
+ obj-$(CONFIG_VIDEO_IMX258) += imx258.o
++obj-$(CONFIG_VIDEO_IMX486) += imx486.o
+ obj-$(CONFIG_VIDEO_IMX274) += imx274.o
+ obj-$(CONFIG_VIDEO_IMX283) += imx283.o
+ obj-$(CONFIG_VIDEO_IMX290) += imx290.o
+@@ -107,6 +108,7 @@
+ obj-$(CONFIG_VIDEO_OV5648) += ov5648.o
+ obj-$(CONFIG_VIDEO_OV5670) += ov5670.o
+ obj-$(CONFIG_VIDEO_OV5675) += ov5675.o
++obj-$(CONFIG_VIDEO_OV12A10) += ov12a10.o
+ obj-$(CONFIG_VIDEO_OV5693) += ov5693.o
+ obj-$(CONFIG_VIDEO_OV5695) += ov5695.o
+ obj-$(CONFIG_VIDEO_OV6211) += ov6211.o

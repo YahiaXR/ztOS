@@ -1,12 +1,18 @@
 # ztOS on Xiaomi Redmi 5 (xiaomi-rosy, Qualcomm Snapdragon 450 / MSM8953)
 # Arch Linux ARM packages installed on top of the ztOS GSI.
 #
-# Note: rmtfs-git and qrtr-git (from linux-msm / AUR) are also required on the
-# target rootfs for Qualcomm modem EFS access and QRTR service lookup.
+# Note: rmtfs-git and qrtr-git (from linux-msm / AUR, or `make -C userspace modem-deps`)
+# are also required on the target rootfs for Qualcomm modem EFS access and QRTR lookup.
 
-# WCN3620 Bluetooth controller tools and daemon
+# WCN3620 Wi-Fi (non-HT mode via wifi-nonht.service) and wireless tools
+wpa_supplicant
+iw
+
+# WCN3620 Bluetooth controller tools, daemon, and pairing agent
 bluez
 bluez-utils
+python-dbus
+python-gobject
 
 # AW87319 external speaker amplifier I2C & reset GPIO control
 i2c-tools

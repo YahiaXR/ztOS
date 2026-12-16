@@ -1,0 +1,13 @@
+[Unit]
+Description=ztOS Bluetooth Pairing and Authorization Agent
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ztos-bt-agent
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

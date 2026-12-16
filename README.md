@@ -18,7 +18,8 @@ This fork tracks the Redmi 5 (`xiaomi-rosy`) device bring-up, kernel, drivers, a
 | [`devices/xiaomi-rosy/device.toml`](devices/xiaomi-rosy/device.toml) | `ztos-devices` / `ztConflo` device manifest (`msm8953`, `lk2nd-msm8953`) |
 | [`devices/xiaomi-rosy/layer.sh`](devices/xiaomi-rosy/layer.sh) | Device layer installer script (vendor manifest, overlay, AW87319, `ztoscorenetworkingd-mm`) |
 | [`devices/xiaomi-rosy/packages.txt`](devices/xiaomi-rosy/packages.txt) | Required Arch Linux ARM packages |
-| [`devices/xiaomi-rosy/userspace/`](devices/xiaomi-rosy/userspace/) | Clean C source and Makefile for the AW87319 speaker amplifier controller |
+| [`devices/xiaomi-rosy/kernel/`](devices/xiaomi-rosy/kernel/) | Rear Sony `IMX486` camera driver and `sdm450-xiaomi-rosy.dts` `pm8953_l2`/AW87319 patch |
+| [`devices/xiaomi-rosy/userspace/`](devices/xiaomi-rosy/userspace/) | Clean C source and Makefile for `aw87319`, `ztos-torch`, and `ztos-charger` |
 | [`docs/devices/xiaomi-rosy/device.json`](docs/devices/xiaomi-rosy/device.json) | Device entry prepared for `https://devices.ztos.online/` |
 
 ---
@@ -91,7 +92,9 @@ Xiaomi Redmi 5 (`xiaomi-rosy`, Snapdragon 450 `msm8953`), Linux `7.1.3-msm8953`.
 | `ztoscorenetworkingd-mm` | Qualcomm `ModemManager` + Q6Voice (`hw:0,4`) daemon (`ztmetro/modemd/ztoscorenetworkingd-mm.c`) |
 | `ztcamera` | Lumia Camera app with Qualcomm CAMSS Bayer ISP & VCM focus (`ztmetro/camera/camss-isp.h`) |
 | `aw87319` | Userspace I2C/GPIO controller for the AW87319 speaker amplifier (`devices/xiaomi-rosy/userspace/aw87319.c`) |
-| `ztosial` | ztOS Interface Abstraction Layer (`devices/xiaomi-rosy/vendor/ztos/manifest.toml`) |
+| `ztos-torch` / `ztos-charger` | PMI8950 SPMI rear torch controller and framebuffer offline charging UI (`devices/xiaomi-rosy/userspace/`) |
+| `zrnperfd` / `zrnmetrocore` | MSM8953 touch/GPU boost (`zrnperfd.c`), frame-resampling touch & pixel-snapped scroll (`zrnmetrocore.c`), zram/sysctl tuning |
+| `ztosial` | ztOS Interface Abstraction Layer (`devices/xiaomi-rosy/vendor/ztos/manifest.toml` + `generic.py` hardware probes) |
 
 ---
 

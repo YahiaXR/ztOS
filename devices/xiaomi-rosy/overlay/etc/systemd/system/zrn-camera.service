@@ -1,0 +1,11 @@
+[Unit]
+Description=ztOS Camera Media Pipeline Setup (qcom-camss + IMX486/OV5675)
+After=systemd-udevd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/ztos-camera-setup
+
+[Install]
+WantedBy=multi-user.target

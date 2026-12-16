@@ -1,0 +1,5 @@
+[Unit]
+Description=ztOS Offline Charging Target
+Requires=basic.target ztos-charger.service
+After=basic.target
+AllowIsolate=yes

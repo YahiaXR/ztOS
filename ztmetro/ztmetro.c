@@ -9112,7 +9112,7 @@ static void shade_tile_draw(struct zt_server *server, cairo_t *cr, int i, double
 	 * Bluetooth or the flashlight while their drivers are not there: shown,
 	 * faint, and not pretending to switch */
 	bool missing = q == Q_LOCATION ||
-		(q == Q_FLASHLIGHT && access(TORCH_PATH, W_OK) != 0) ||
+		(q == Q_FLASHLIGHT && access(TORCH_PATH, W_OK) != 0 && access("/usr/local/bin/ztos-torch", X_OK) != 0) ||
 		(q == Q_BLUETOOTH && access("/sys/class/bluetooth/hci0", F_OK) != 0);
 	bool on = q == Q_WIFI ? server->shade_wifi : q == Q_AIRPLANE ? server->shade_airplane :
 		q == Q_DATA ? server->cell_data_on : q == Q_VIBRATE ? server->haptics_enabled :
@@ -9323,7 +9323,7 @@ static void notes_build(struct zt_server *server) {
 static uint64_t shade_tile_sig(struct zt_server *server, int i, double w, double h) {
 	int q = server->quick[i];
 	bool missing = q == Q_LOCATION ||
-		(q == Q_FLASHLIGHT && access(TORCH_PATH, W_OK) != 0) ||
+		(q == Q_FLASHLIGHT && access(TORCH_PATH, W_OK) != 0 && access("/usr/local/bin/ztos-torch", X_OK) != 0) ||
 		(q == Q_BLUETOOTH && access("/sys/class/bluetooth/hci0", F_OK) != 0);
 	bool on = q == Q_WIFI ? server->shade_wifi : q == Q_AIRPLANE ? server->shade_airplane :
 		q == Q_DATA ? server->cell_data_on : q == Q_VIBRATE ? server->haptics_enabled :
@@ -12700,15 +12700,29 @@ static void shade_activate(struct zt_server *server, int index) {
 			damage(server);
 			break;
 		}
-		/* the rear flash LED at a torch's current (leds/zrn-flash.ko) */
+		/* the rear flash LED at a torch's current (leds/zrn-flash.ko or ztos-torch) */
 		FILE *f = fopen(TORCH_PATH, "w");
-		if (!f) {
+		if (f) {
+			hap(server, HAP_TAP, HG_SYSTEM);
+			server->shade_torch = !server->shade_torch;
+			fprintf(f, "%d\n", server->shade_torch ? TORCH_LEVEL : 0);
+			fclose(f);
+		} else if (access("/usr/local/bin/ztos-torch", X_OK) == 0) {
+			hap(server, HAP_TAP, HG_SYSTEM);
+			server->shade_torch = !server->shade_torch;
+			pid_t p1 = fork();
+			if (p1 == 0) {
+				if (fork() == 0) {
+					execl("/usr/local/bin/ztos-torch", "ztos-torch",
+						server->shade_torch ? "on" : "off", (char *)NULL);
+				}
+				_exit(0);
+			} else if (p1 > 0) {
+				waitpid(p1, NULL, 0);
+			}
+		} else {
 			break;	/* not loaded: the tile is drawn faint */
 		}
-		hap(server, HAP_TAP, HG_SYSTEM);
-		server->shade_torch = !server->shade_torch;
-		fprintf(f, "%d\n", server->shade_torch ? TORCH_LEVEL : 0);
-		fclose(f);
 		draw_shade(server);
 		damage(server);
 		break;

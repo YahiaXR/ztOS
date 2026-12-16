@@ -215,7 +215,7 @@ static int vibe_open(void) {
 		if (!f) continue;
 		if (fgets(name, sizeof(name), f)) name[strcspn(name, "\n")] = 0;
 		fclose(f);
-		if (!strcmp(name, "zrn-haptic")) {
+		if (!strcmp(name, "zrn-haptic") || !strcmp(name, "spmi_haptics")) {
 			snprintf(path, sizeof(path), "/dev/input/event%d", i);
 			return open(path, O_RDWR | O_CLOEXEC);
 		}

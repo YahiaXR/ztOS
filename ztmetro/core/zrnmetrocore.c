@@ -36,7 +36,7 @@
 #define HEADER_H	zmc_header_h()	/* the title's height now: smaller in landscape */
 #define MAX_HITS	ZMC_MAX_HITS
 #define MAX_ROWS	ZMC_MAX_ROWS
-#define SLOP		8
+#define SLOP		5
 /*
  * Page changes, timed off a 30 fps recording of the phone itself (Windows
  * Central, "Notification and Actions on Windows Phone 8.1"). Going into an
@@ -201,6 +201,15 @@ uint32_t zmc_now_ms(void) {
 	return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 #define now_ms zmc_now_ms
+
+static double mono_ms(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+}
+static double rs_y[2], rs_t[2];
+static int rs_n;
+static bool set_scroll_quiet(double scroll);
 
 void zmc_read_file(const char *path, char *out, size_t size) {
 	out[0] = 0;
@@ -779,6 +788,20 @@ static void frame_done(void *data, struct wl_callback *callback, uint32_t time) 
 	if (coasting) {
 		fling_step();
 	}
+	bool drag_live = zmc.touching && zmc.moved && zmc.axis == 2 && !zmc.app->fixed && !zmc.sliding && !zmc.swiping;
+	if (drag_live) {
+		double mt = mono_ms();
+		if (rs_n >= 2 && rs_t[1] > rs_t[0]) {
+			double t = mt - 3.5;
+			if (t < rs_t[1]) {
+				double a = (t - rs_t[0]) / (rs_t[1] - rs_t[0]);
+				if (a < 0) a = 0;
+				double c = rs_y[0] + (rs_y[1] - rs_y[0]) * a;
+				set_scroll_quiet(zmc.down_scroll - (c - zmc.down_y));
+			}
+		}
+		if (mt - rs_t[1] >= 80.0) drag_live = false;
+	}
 	if (frame_hook) {
 		frame_hook();	/* may end itself (zmc_on_frame(NULL)) */
 	}
@@ -788,7 +811,7 @@ static void frame_done(void *data, struct wl_callback *callback, uint32_t time) 
 		zmc.cache_stale = true;	/* a list picker is opening or closing: draw the page again */
 		zmc.dirty = true;
 	}
-	if (zmc.dirty || frame_hook || zmc.anim_active || zmc.anim_from_surface || coasting || zmc.busy || tilting ||
+	if (zmc.dirty || frame_hook || zmc.anim_active || zmc.anim_from_surface || coasting || drag_live || zmc.busy || tilting ||
 			zmc.slide_active || zmc.spring) {
 		present();
 	}
@@ -1243,7 +1266,7 @@ static void vl_blit(cairo_t *cr, int slot, double px, double py, double pw, doub
 /* The list as it stands on the screen, and what is above it. cr NULL: the GPU.
  * The title goes over it afterwards. */
 static void vl_draw(cairo_t *cr, int scale) {
-	double off = zmc.scroll, s = scale, h = vl.l.row_h;
+	double s = scale, off = round(zmc.scroll * s) / s, h = vl.l.row_h;
 	double top = HEADER_H + (off < 0 ? -off : 0);
 	double from = HEADER_H + (off > 0 ? off : 0);
 	double end = from + zmc.height - top;
@@ -2309,7 +2332,7 @@ static int present_list(int scale) {
 	/* Which part of the page shows under the title. Pulled past the top the
 	 * list starts lower; past the end it stops short, and the window's black
 	 * is seen: no part outside the page is ever asked for. */
-	double off = zmc.scroll, page_h = (double)cache_h / scale;
+	double s = zmc.scale, off = round(zmc.scroll * s) / s, page_h = (double)cache_h / scale;
 	double from = HEADER_H + (off > 0 ? off : 0);
 	int at = HEADER_H + (off < 0 ? (int)lround(-off) : 0);
 	int rows = (int)floor(fmin(zmc.height - at, page_h - from));
@@ -2960,8 +2983,8 @@ static double scroll_max(void) {
 
 /* Under the finger the list goes where it is taken, and past either end it
  * follows at a fraction of the pull. */
-static void set_scroll(double scroll) {
-	if (vl_frozen) return;
+static bool set_scroll_quiet(double scroll) {
+	if (vl_frozen) return false;
 	double max = scroll_max();
 	if (scroll < 0) {
 		scroll *= 0.4;
@@ -2970,6 +2993,13 @@ static void set_scroll(double scroll) {
 	}
 	if (scroll != zmc.scroll) {
 		zmc.scroll = scroll;
+		return true;
+	}
+	return false;
+}
+
+static void set_scroll(double scroll) {
+	if (set_scroll_quiet(scroll)) {
 		present();
 	}
 }
@@ -3050,6 +3080,9 @@ static void touch_down(void *data, struct wl_touch *touch, uint32_t serial, uint
 	zmc.down_y = wl_fixed_to_double(y);
 	zmc.last_y = zmc.down_y;
 	zmc.last_time = time;
+	rs_n = 0;
+	rs_y[0] = rs_y[1] = zmc.down_y;
+	rs_t[0] = rs_t[1] = mono_ms();
 	/* so that the pull carries on from where an overscrolled list is */
 	double max = scroll_max();
 	zmc.down_scroll = zmc.scroll < 0 ? zmc.scroll / 0.4 :
@@ -3221,6 +3254,7 @@ static void touch_motion(void *data, struct wl_touch *touch, uint32_t time, int3
 			zmc.down_y = now_y;
 			zmc.down_scroll = zmc.scroll;
 			dy = 0;
+			rs_n = 0;
 		}
 		if (zmc.axis == 1) {
 			zmc.swiping = true;
@@ -3234,6 +3268,12 @@ static void touch_motion(void *data, struct wl_touch *touch, uint32_t time, int3
 		zmc.swipe_dx = zmc.swipe_grab + dx;
 		present();
 	} else if (zmc.moved && zmc.axis == 2 && !zmc.app->fixed) {
+		double mt = mono_ms();
+		if (rs_n == 0 || mt > rs_t[1]) {
+			rs_t[0] = rs_t[1]; rs_y[0] = rs_y[1];
+			rs_t[1] = mt; rs_y[1] = now_y;
+			rs_n = rs_n < 2 ? rs_n + 1 : 2;
+		}
 		set_scroll(zmc.down_scroll - dy);
 	}
 }

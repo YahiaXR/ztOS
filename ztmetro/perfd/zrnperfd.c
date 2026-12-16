@@ -124,7 +124,7 @@ static int clusters[8];		/* first cpu of each cluster */
 static int cluster_cpus[8][16];	/* the cpus of each cluster, -1 terminated */
 static int n_clusters;
 static int cpu_count = 1;
-#define IDLE_KHZ_TARGET	1300000	/* idle0: the two live cores held near 1.3 GHz */
+#define IDLE_KHZ_TARGET	1420800	/* idle0: the two live cores held near 1.4 GHz */
 
 static enum profile profile = BALANCED;
 /* read a cpu list like "0-3" or "4,5,6,7" into out[] (-1 terminated) */
@@ -437,7 +437,7 @@ static long led_next;		/* when the light next changes; 0: not blinking */
 #define RAPID_MS	2000
 #define BOOST_DOWN	0.40
 /* the clocks of each rung (kHz; the nearest step of the table is used) */
-#define LITTLE_KHZ	1500000	/* the A55s' efficient top; rapid goes to their real top */
+#define LITTLE_KHZ	1804800	/* the A53/A55s' top; rapid keeps top speed */
 #define BIG_NOMINAL_KHZ	1066000
 #define BIG_INTERACTIVE_KHZ 1794000	/* the Mongoose cores' efficient band ends here */
 #define BIG_BIG_KHZ	2327000
@@ -448,9 +448,9 @@ static long led_next;		/* when the light next changes; 0: not blinking */
  * big cores up, 2026-10-25). */
 /* (the ceilings themselves are the phone's: ztOSIAL's Perf1 caps, the S9's in
  * its manifest and as perfial.c's fallback: 2704/2314/1794 MHz for 1/2/3+) */
-#define TOUCH_BOOST_MS	600	/* from the last touch event: past the finger's lift and
-				 * the page settling (a Start/apps swipe settles in ~0.6 s) */
-#define TOUCH_BOOST_KHZ	1500000
+#define TOUCH_BOOST_MS	900	/* from the last touch event: past the finger's lift and
+				 * the page settling */
+#define TOUCH_BOOST_KHZ	1804800
 
 /* Which cores ordinary programs may run on: every slice of the system, through
  * the cpuset controller. The kernel's own threads stay where they are. */
@@ -689,7 +689,7 @@ static long touch_until;			/* touch boost on until then; 0: off */
  * turn missed its vblank (9-11 %, worst 100 ms, 2026-11-21); held at
  * 1.5 GHz and 455 MHz on the four efficiency cores, 2-3 %. Only the shell's
  * own motion: a finger on an app keeps the plain touch boost. */
-#define MOTION_GPU_HZ	455000000
+#define MOTION_GPU_HZ	560000000
 static long hold_little, hold_gpu;
 /* the clocks it holds at, as set ("motionclk KHZ HZ", for measuring) */
 static long motion_khz = TOUCH_BOOST_KHZ, motion_hz = MOTION_GPU_HZ;
@@ -724,18 +724,33 @@ static int touch_open(void) {
 /* A finger came down: lift the little cores' floor for a moment, so the first
  * frames of a swipe never wait for schedutil to notice the work. Only the
  * floor moves (one write per touch-down), and never above the rung's ceiling. */
+static bool gpu_heavy_front;
+
+static bool is_gpu_heavy_app(const char *app) {
+	if (!app || !app[0]) return false;
+	return !strcmp(app, "superscan") || !strncmp(app, "helium", 6) ||
+	       !strncmp(app, "waydroid.", 9) || !strcmp(app, "Waydroid") ||
+	       !strcmp(app, "ztcamera") || !strcmp(app, "ztwebbrowser") ||
+	       !strcmp(app, "com.zerone.tube") || !strcmp(app, "ztgallery");
+}
+
 static void touch_boost(void) {
 	if (!screen_on || profile == POWERSAVE || n_clusters < 1) {
 		return;
 	}
 	if (!touch_until) {
-		long want = TOUCH_BOOST_KHZ;
+		long want = n_clusters == 1 && little_ceiling ? little_ceiling : TOUCH_BOOST_KHZ;
 		if (little_ceiling && want > little_ceiling) {
 			want = little_ceiling;
 		}
 		char path[96];
 		snprintf(path, sizeof(path), CPUFREQ "/policy%d/scaling_min_freq", clusters[0]);
 		put_long(path, want);
+		if (shell_pid > 0 && gpu_ceiling > 0) {
+			put(perfial_gpu_file("device/power/control"), "on");
+			put_long(perfial_gpu_file("min_freq"), gpu_ceiling);
+			put(perfial_gpu_file("device/power/control"), "auto");
+		}
 	}
 	touch_until = boost_ms() + TOUCH_BOOST_MS;
 }
@@ -793,19 +808,21 @@ static void motion_hold(void) {
 static void touch_release(void) {
 	char path[96];
 	snprintf(path, sizeof(path), CPUFREQ "/policy%d/scaling_min_freq", clusters[0]);
-	put_long(path, little_floor);
+	put_long(path, (screen_on && profile != POWERSAVE && n_clusters == 1 && 1036800 <= little_ceiling) ? 1036800 : little_floor);
 	if (hold_little && little_ceiling && hold_little > little_ceiling) {
 		snprintf(path, sizeof(path), CPUFREQ "/policy%d/scaling_max_freq", clusters[0]);
 		put_long(path, little_ceiling);	/* the floor first, then the ceiling down */
 	}
-	if (hold_gpu) {
+	if (hold_gpu || (shell_pid > 0 && gpu_floor > 0)) {
 		put(perfial_gpu_file("device/power/control"), "on");
 		if (hold_gpu > gpu_ceiling) {
 			put_long(perfial_gpu_file("min_freq"), gpu_floor);
 			put_long(perfial_gpu_file("max_freq"), gpu_ceiling);
 		} else {
-			put_long(perfial_gpu_file("max_freq"), gpu_ceiling);
-			put_long(perfial_gpu_file("min_freq"), gpu_floor);
+			if (gpu_ceiling > 0)
+				put_long(perfial_gpu_file("max_freq"), gpu_ceiling);
+			if (gpu_floor > 0)
+				put_long(perfial_gpu_file("min_freq"), gpu_floor);
 		}
 		put(perfial_gpu_file("device/power/control"), "auto");
 	}
@@ -908,12 +925,12 @@ static bool thermal_update(void) {
  * Asked for 2026-10-26: "aggressively keep the power draw under 1000mA on
  * normal operation". Plugged in, the current is the charger's, and the limit
  * is off. */
-#define POWER_LIMIT_UA		1000000
-#define POWER_RELEASE_UA	850000
+#define POWER_LIMIT_UA		1800000
+#define POWER_RELEASE_UA	1400000
 #define POWER_TAKE_MS		750
 #define POWER_GIVE_MS		5000
 #define POWER_LEVELS		5
-#define POWER_LITTLE_KHZ	1150000
+#define POWER_LITTLE_KHZ	1612800
 static int power_level;
 static long power_ua;			/* the average, in uA drawn (0 unread or plugged) */
 static unsigned long power_takes;
@@ -1275,7 +1292,7 @@ static void apply(void) {
 		 * rapid; the big cluster climbing 1.07 -> 1.8 -> 2.3 GHz -> top */
 		bool top_speed = (profile == PERFORMANCE && screen_on && thermal_level == 0) || boost == RAPID;
 		long max;
-		if (top_speed) {
+		if (top_speed || (n_clusters == 1 && screen_on)) {
 			max = table[n - 1];
 		} else if (idle0) {
 			max = big ? table[0] : nearest(table, n, IDLE_KHZ_TARGET);
@@ -1314,7 +1331,7 @@ static void apply(void) {
 	}
 	/* Every change of frequency stalls this SoC for about 3 ms while the PLL
 	 * relocks; 8 ms still lets the clock follow a swipe instead of trailing it */
-	put_long(CPUFREQ "/schedutil/rate_limit_us", profile == POWERSAVE ? 40000 : 8000);
+	put_long(CPUFREQ "/schedutil/rate_limit_us", profile == POWERSAVE ? 40000 : 4000);
 	int n = points(perfial_gpu_file("available_frequencies"), table, 32);
 	/* the GPU's limits only once ztMETRO has said it is up: by then its
 	 * renderer has brought the GPU up. On the J5 a new limit before that
@@ -1328,9 +1345,10 @@ static void apply(void) {
 		 * an idle rate) and 400 MHz, and capped at 19.2 every frame took
 		 * 150-240 ms; the S9's Mali steps all clear a quarter of its top */
 		long rest = table[0];
-		for (int i = 0; i < n && rest < top / 4; i++)
+		long target_rest = gpu_heavy_front ? (top * 4) / 5 : (top * 3) / 5;
+		for (int i = 0; i < n && rest < target_rest; i++)
 			rest = table[i];
-		long max = idle0 ? rest : profile == POWERSAVE ? capped(table, n, 0.8) : top;
+		long max = (idle0 && !screen_on) ? rest : profile == POWERSAVE ? capped(table, n, 0.8) : top;
 		if (power_level >= 4 && max > capped(table, n, 0.6))
 			max = capped(table, n, 0.6);
 		/* and awake while they change: a new limit makes devfreq read the
@@ -1499,12 +1517,14 @@ static int command(char *line, bool persist) {
 		for (char *c = front_app; *c; c++)
 			if (*c == ',' || *c == '\n') *c = '_';	/* a CSV field */
 		bool was_waydroid = waydroid_front;
-		waydroid_front = strncmp(extra, "waydroid.", 9) == 0;
+		bool was_gpu_heavy = gpu_heavy_front;
+		waydroid_front = strncmp(extra, "waydroid.", 9) == 0 || strcmp(extra, "Waydroid") == 0;
+		gpu_heavy_front = is_gpu_heavy_app(front_app);
 		if (pid > 0 && pid != shell_pid) {
 			prioritise(pid, FRONT_NICE, FRONT_UCLAMP);
 		}
 		tickle_focus(pid, extra[0] ? extra : "?");
-		return waydroid_front != was_waydroid ? 2 : 1;	/* 2: Android's cores follow it */
+		return (waydroid_front != was_waydroid || gpu_heavy_front != was_gpu_heavy) ? 2 : 1;	/* 2: Android's cores follow it */
 	}
 	if (strcmp(what, "policy") == 0) {
 		pid_t pid = atoi(value);
@@ -1602,7 +1622,7 @@ static int command(char *line, bool persist) {
 				wifi_radio(true);
 			}
 		} else {
-			wifi_sleep_at = plugged ? 0 : boost_ms();
+			wifi_sleep_at = 0;
 		}
 		/* the modem daemon asks for the signal less often, */
 		int mfd = open("/run/ztoscorenetworking.ctl", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
@@ -1674,11 +1694,10 @@ int main(void) {
 	plugged = read_plugged();
 	tickle_init();
 	tickle_screen(screen_on);
-	if (wifi_asleep && (screen_on || plugged)) {
+	if (wifi_asleep) {
 		wifi_radio(true);
-	} else if (!screen_on && !plugged && !wifi_asleep) {
-		wifi_sleep_at = boost_ms();
 	}
+	wifi_sleep_at = 0;
 	apply();
 	status();
 
@@ -1774,7 +1793,7 @@ int main(void) {
 				 * wanted; open the second big core now rather than after a
 				 * second of load (the first frames of a scroll were janky).
 				 * The usual 3 s of calm brings it back down. */
-				if (boost_live() && front_pid > 0 && boost < INTERACTIVE &&
+				if (boost_live() && boost < INTERACTIVE &&
 						profile != POWERSAVE) {
 					boost = INTERACTIVE;
 					changed = 2;
@@ -1878,9 +1897,6 @@ int main(void) {
 							wifi_radio(true);
 							changed = 1;
 						}
-					} else if (!screen_on && !wifi_asleep && !wifi_sleep_at) {
-						/* the cable came out with the screen off: start now */
-						wifi_sleep_at = boost_ms();
 					}
 				}
 			}

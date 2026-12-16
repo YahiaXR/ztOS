@@ -1,0 +1,12 @@
+[Unit]
+Description=PMI8950 SPMI Flashlight Controller
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/ztos-torch 0
+ExecStop=/usr/local/bin/ztos-torch 0
+
+[Install]
+WantedBy=multi-user.target

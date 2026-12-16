@@ -1,0 +1,493 @@
+#!/usr/bin/env python3
+import os
+import re
+import subprocess
+import sys
+import time
+
+WPA_CONF = "/etc/wpa_supplicant/ztos-nonht.conf"
+WIFI_OFF_FLAG = "/run/ztos-wifi-off"
+LAST_SCAN_FILE = "/run/ztos-wifi-last-scan"
+
+
+def run_cmd(cmd, sudo=False):
+    if sudo and os.geteuid() != 0:
+        cmd = ["sudo", "-n"] + cmd
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=10)
+        return r.returncode, r.stdout
+    except Exception:
+        return 1, ""
+
+
+def get_iface():
+    try:
+        for name in sorted(os.listdir("/sys/class/net")):
+            if name.startswith("wlan") or name.startswith("wl"):
+                return name
+    except Exception:
+        pass
+    return "wlan0"
+
+
+IFACE = get_iface()
+
+
+def wpa_cli(*args):
+    return run_cmd(["/usr/bin/wpa_cli", "-i", IFACE] + list(args), sudo=True)
+
+
+def wifi_is_enabled():
+    if os.path.exists(WIFI_OFF_FLAG):
+        return False
+    rc, _ = run_cmd(["/usr/bin/systemctl", "is-active", "-q", "wifi-nonht.service"])
+    if rc == 0:
+        return True
+    try:
+        with open(f"/sys/class/net/{IFACE}/operstate") as f:
+            st = f.read().strip()
+        if st in ("up", "dormant", "unknown"):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def wpa_status():
+    rc, out = wpa_cli("status")
+    info = {}
+    if rc == 0:
+        for line in out.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                info[k.strip()] = v.strip()
+    return info
+
+
+def escape_nm(val):
+    return val.replace("\\", "\\\\").replace(":", "\\:")
+
+
+def parse_wpa_conf():
+    rc, content = run_cmd(["/usr/bin/cat", WPA_CONF], sudo=True)
+    if rc != 0:
+        return ["ctrl_interface=/run/wpa_supplicant", "p2p_disabled=1"], []
+    header = []
+    networks = []
+    in_net = False
+    cur = {}
+    raw_lines = []
+    for line in content.splitlines():
+        s = line.strip()
+        if not in_net:
+            if s.startswith("network={") or s == "network={":
+                in_net = True
+                cur = {}
+                raw_lines = []
+            elif s:
+                header.append(line)
+        else:
+            if s == "}":
+                in_net = False
+                cur["_raw"] = raw_lines
+                networks.append(cur)
+            else:
+                raw_lines.append(line)
+                if "=" in s and not s.startswith("#"):
+                    k, v = s.split("=", 1)
+                    k = k.strip()
+                    v = v.strip()
+                    if k == "ssid" and v.startswith("\"") and v.endswith("\""):
+                        cur["ssid"] = v[1:-1]
+                    elif k == "psk":
+                        cur["psk"] = v
+                    else:
+                        cur[k] = v
+    if not header:
+        header = ["ctrl_interface=/run/wpa_supplicant", "p2p_disabled=1"]
+    return header, networks
+
+
+def write_wpa_conf(header, networks):
+    lines = list(header)
+    for net in networks:
+        ssid = net.get("ssid", "")
+        if not ssid:
+            continue
+        lines.append("network={")
+        lines.append(f"  ssid=\"{ssid}\"")
+        if "psk" in net and net["psk"]:
+            psk = net["psk"]
+            if not psk.startswith("\"") and len(psk) != 64:
+                psk = f"\"{psk}\""
+            lines.append(f"  psk={psk}")
+            lines.append(f"  key_mgmt={net.get("key_mgmt", "WPA-PSK")}")
+            if "proto" in net:
+                lines.append(f"  proto={net["proto"]}")
+            if "pairwise" in net:
+                lines.append(f"  pairwise={net["pairwise"]}")
+        else:
+            lines.append("  key_mgmt=NONE")
+        if net.get("disabled") == "1":
+            lines.append("  disabled=1")
+        lines.append("  disable_ht=1")
+        lines.append("  disable_ht40=1")
+        lines.append("  disable_max_amsdu=1")
+        lines.append("}")
+    text = "\n".join(lines) + "\n"
+    p = subprocess.Popen(
+        (["sudo", "-n"] if os.geteuid() != 0 else []) + ["/usr/bin/tee", WPA_CONF + ".tmp"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    p.communicate(text)
+    run_cmd(["/usr/bin/mv", WPA_CONF + ".tmp", WPA_CONF], sudo=True)
+
+
+def rssi_to_pct(dbm_str):
+    try:
+        dbm = int(dbm_str)
+    except Exception:
+        return 50
+    if dbm <= -100:
+        return 0
+    if dbm >= -50:
+        return 100
+    return int(2 * (dbm + 100))
+
+
+def flags_to_security(flags):
+    if "SAE" in flags or "WPA3" in flags:
+        return "WPA3"
+    if "WPA2" in flags and "WPA-" in flags:
+        return "WPA1 WPA2"
+    if "WPA2" in flags:
+        return "WPA2"
+    if "WPA" in flags:
+        return "WPA1"
+    if "WEP" in flags:
+        return "WEP"
+    return "--"
+
+
+def do_scan_if_needed(force=False):
+    now = time.time()
+    last = 0.0
+    try:
+        last = os.path.getmtime(LAST_SCAN_FILE)
+    except Exception:
+        pass
+    rc, out = wpa_cli("scan_results")
+    lines = [l for l in out.splitlines()[1:] if l.strip()]
+    if force or len(lines) <= 1 or (now - last > 12.0):
+        wpa_cli("scan")
+        try:
+            with open(LAST_SCAN_FILE, "w") as f:
+                f.write(str(now))
+        except Exception:
+            pass
+        if force or len(lines) <= 1:
+            time.sleep(1.5)
+            rc, out = wpa_cli("scan_results")
+    return out
+
+
+def find_wpa_net_id(ssid):
+    rc, out = wpa_cli("list_networks")
+    if rc != 0:
+        return None
+    for line in out.splitlines()[1:]:
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[1] == ssid:
+            return parts[0].strip()
+    return None
+
+
+def main():
+    args = sys.argv[1:]
+    joined = " ".join(args)
+
+    # 1. nmcli radio wifi [on|off] / nmcli -t -f WIFI general
+    if args == ["radio", "wifi"] or args == ["-t", "-f", "WIFI", "general"]:
+        print("enabled" if wifi_is_enabled() else "disabled")
+        return 0
+
+    if args == ["radio", "wifi", "off"]:
+        run_cmd(["/usr/bin/touch", WIFI_OFF_FLAG], sudo=True)
+        run_cmd(["/usr/bin/systemctl", "stop", "wifi-nonht.service"], sudo=True)
+        run_cmd(["/usr/bin/ip", "link", "set", IFACE, "down"], sudo=True)
+        return 0
+
+    if args == ["radio", "wifi", "on"]:
+        run_cmd(["/usr/bin/rm", "-f", WIFI_OFF_FLAG], sudo=True)
+        run_cmd(["/usr/bin/rfkill", "unblock", "wifi"], sudo=True)
+        run_cmd(["/usr/bin/ip", "link", "set", IFACE, "up"], sudo=True)
+        run_cmd(["/usr/bin/systemctl", "start", "wifi-nonht.service"], sudo=True)
+        return 0
+
+    # 2. nmcli device wifi rescan
+    if "wifi rescan" in joined:
+        do_scan_if_needed(force=True)
+        return 0
+
+    # 3. nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list
+    if "IN-USE,SSID,SIGNAL,SECURITY" in joined:
+        if not wifi_is_enabled():
+            return 0
+        st = wpa_status()
+        active_ssid = st.get("ssid", "") if st.get("wpa_state") == "COMPLETED" else ""
+        out = do_scan_if_needed(force=False)
+        best = {}
+        for line in out.splitlines()[1:]:
+            parts = line.split("\t")
+            if len(parts) < 5:
+                continue
+            bssid, freq, sig, flags, ssid = parts[0], parts[1], parts[2], parts[3], "\t".join(parts[4:]).strip()
+            if not ssid or ssid.startswith("\\x00"):
+                continue
+            pct = rssi_to_pct(sig)
+            sec = flags_to_security(flags)
+            if ssid not in best or pct > best[ssid][0]:
+                best[ssid] = (pct, sec)
+        if active_ssid and active_ssid not in best:
+            best[active_ssid] = (80, "WPA2")
+        items = sorted(best.items(), key=lambda kv: (kv[0] != active_ssid, -kv[1][0], kv[0]))
+        for ssid, (pct, sec) in items:
+            in_use = "*" if ssid == active_ssid else " "
+            print(f"{in_use}:{escape_nm(ssid)}:{pct}:{sec}")
+        return 0
+
+    # 4. nmcli -t -f IN-USE,SIGNAL dev wifi
+    if "IN-USE,SIGNAL" in joined:
+        if not wifi_is_enabled():
+            return 0
+        st = wpa_status()
+        if st.get("wpa_state") == "COMPLETED":
+            active_ssid = st.get("ssid", "")
+            rc, out = wpa_cli("signal_poll")
+            pct = 75
+            for line in out.splitlines():
+                if line.startswith("RSSI="):
+                    pct = rssi_to_pct(line.split("=", 1)[1])
+            print(f"*:{pct}")
+        return 0
+
+    # 5. nmcli -t -f NAME connection show
+    if args == ["-t", "-f", "NAME", "connection", "show"]:
+        _, nets = parse_wpa_conf()
+        seen = set()
+        for n in nets:
+            s = n.get("ssid", "")
+            if s and s not in seen:
+                seen.add(s)
+                print(escape_nm(s))
+        rc, out = wpa_cli("list_networks")
+        if rc == 0:
+            for line in out.splitlines()[1:]:
+                parts = line.split("\t")
+                if len(parts) >= 2 and parts[1] and parts[1] not in seen:
+                    seen.add(parts[1])
+                    print(escape_nm(parts[1]))
+        return 0
+
+    # 6. nmcli -t -f TYPE,STATE,CONNECTION device / nmcli -t -f TYPE,STATE dev
+    if "TYPE,STATE" in joined:
+        if not wifi_is_enabled():
+            print("wifi:unavailable:")
+            return 0
+        st = wpa_status()
+        if st.get("wpa_state") == "COMPLETED" and st.get("ssid"):
+            if "CONNECTION" in joined:
+                print(f"wifi:connected:{escape_nm(st.get("ssid", ""))}")
+            else:
+                print("wifi:connected")
+        else:
+            if "CONNECTION" in joined:
+                print("wifi:disconnected:")
+            else:
+                print("wifi:disconnected")
+        return 0
+
+    # 7. nmcli -t -f DEVICE,TYPE device
+    if "DEVICE,TYPE" in joined:
+        print(f"{IFACE}:wifi")
+        return 0
+
+    # 8. nmcli -t -f connection.autoconnect connection show id <SSID>
+    if "connection.autoconnect" in joined and "show" in args:
+        ssid = args[-1]
+        _, nets = parse_wpa_conf()
+        auto = "yes"
+        for n in nets:
+            if n.get("ssid") == ssid and n.get("disabled") == "1":
+                auto = "no"
+        print(f"connection.autoconnect:{auto}")
+        return 0
+
+    # 9. nmcli connection modify id <SSID> connection.autoconnect yes|no
+    if "connection" in args and "modify" in args and "connection.autoconnect" in args:
+        idx = args.index("id")
+        ssid = args[idx + 1]
+        val = args[-1]
+        header, nets = parse_wpa_conf()
+        for n in nets:
+            if n.get("ssid") == ssid:
+                n["disabled"] = "0" if val == "yes" else "1"
+        write_wpa_conf(header, nets)
+        nid = find_wpa_net_id(ssid)
+        if nid is not None:
+            wpa_cli("enable_network" if val == "yes" else "disable_network", nid)
+        return 0
+
+    # 10. nmcli -t -f GENERAL.CONNECTION device show <DEV>
+    if "GENERAL.CONNECTION" in joined:
+        st = wpa_status()
+        conn = st.get("ssid", "") if st.get("wpa_state") == "COMPLETED" else ""
+        print(f"GENERAL.CONNECTION:{conn}")
+        return 0
+
+    # 11. nmcli -t -f GENERAL.HWADDR,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show <DEV>
+    if "GENERAL.HWADDR" in joined:
+        st = wpa_status()
+        hwaddr = st.get("address", "")
+        if hwaddr:
+            print(f"GENERAL.HWADDR:{escape_nm(hwaddr)}")
+        _, addr_out = run_cmd(["/usr/bin/ip", "-o", "-4", "addr", "show", "dev", IFACE])
+        for line in addr_out.splitlines():
+            m = re.search(r"inet\s+([0-9./]+)", line)
+            if m:
+                print(f"IP4.ADDRESS[1]:{m.group(1)}")
+                break
+        _, route_out = run_cmd(["/usr/bin/ip", "-4", "route", "show", "dev", IFACE])
+        for line in route_out.splitlines():
+            m = re.search(r"default\s+via\s+([0-9.]+)", line)
+            if m:
+                print(f"IP4.GATEWAY:{m.group(1)}")
+                break
+        for rpath in ("/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"):
+            try:
+                with open(rpath) as f:
+                    for line in f:
+                        if line.startswith("nameserver"):
+                            ns = line.split()[1]
+                            if not ns.startswith("127.") and ":" not in ns:
+                                print(f"IP4.DNS[1]:{ns}")
+                                raise StopIteration
+            except StopIteration:
+                break
+            except Exception:
+                pass
+        return 0
+
+    # 12. nmcli connection down id <SSID>
+    if "connection" in args and "down" in args and "id" in args:
+        ssid = args[args.index("id") + 1]
+        nid = find_wpa_net_id(ssid)
+        if nid is not None:
+            wpa_cli("disable_network", nid)
+        wpa_cli("disconnect")
+        return 0
+
+    # 13. nmcli connection delete id <SSID>
+    if "connection" in args and "delete" in args and "id" in args:
+        ssid = args[args.index("id") + 1]
+        nid = find_wpa_net_id(ssid)
+        if nid is not None:
+            wpa_cli("remove_network", nid)
+        header, nets = parse_wpa_conf()
+        nets = [n for n in nets if n.get("ssid") != ssid]
+        write_wpa_conf(header, nets)
+        wpa_cli("enable_network", "all")
+        wpa_cli("reconnect")
+        return 0
+
+    # 14. nmcli [-w N] connection up id <SSID> or device wifi connect <SSID> [password <PASS>]
+    if ("connection" in args and "up" in args) or ("wifi" in args and "connect" in args):
+        password = None
+        if "up" in args and "id" in args:
+            ssid = args[args.index("id") + 1]
+        else:
+            cidx = args.index("connect")
+            ssid = args[cidx + 1]
+            if "password" in args:
+                pidx = args.index("password")
+                if pidx + 1 < len(args):
+                    password = args[pidx + 1]
+
+        header, nets = parse_wpa_conf()
+        saved_entry = next((n for n in nets if n.get("ssid") == ssid), None)
+        nid = find_wpa_net_id(ssid)
+        created_new = False
+        if nid is None:
+            rc, out = wpa_cli("add_network")
+            if rc != 0 or not out.strip():
+                return 1
+            nid = out.strip().splitlines()[-1].strip()
+            created_new = True
+            wpa_cli("set_network", nid, "ssid", f"\"{ssid}\"")
+
+        if password is not None:
+            rc, _ = wpa_cli("set_network", nid, "psk", f"\"{password}\"")
+            if rc != 0:
+                if created_new:
+                    wpa_cli("remove_network", nid)
+                return 1
+            wpa_cli("set_network", nid, "key_mgmt", "WPA-PSK")
+        elif saved_entry and "psk" in saved_entry:
+            psk_val = saved_entry["psk"]
+            if not psk_val.startswith("\"") and len(psk_val) != 64:
+                psk_val = f"\"{psk_val}\""
+            wpa_cli("set_network", nid, "psk", psk_val)
+            wpa_cli("set_network", nid, "key_mgmt", saved_entry.get("key_mgmt", "WPA-PSK"))
+        elif created_new:
+            wpa_cli("set_network", nid, "key_mgmt", "NONE")
+
+        # Crucial for wcn36xx on xiaomi-rosy: disable HT (802.11n)
+        wpa_cli("set_network", nid, "disable_ht", "1")
+        wpa_cli("set_network", nid, "disable_ht40", "1")
+        wpa_cli("set_network", nid, "disable_max_amsdu", "1")
+
+        wpa_cli("select_network", nid)
+        wpa_cli("reassociate")
+
+        connected = False
+        for _ in range(28):
+            time.sleep(0.5)
+            st = wpa_status()
+            if st.get("wpa_state") == "COMPLETED" and st.get("ssid") == ssid:
+                connected = True
+                break
+
+        if connected:
+            if saved_entry is None:
+                new_net = {"ssid": ssid, "disable_ht": "1", "disable_ht40": "1", "disable_max_amsdu": "1"}
+                if password is not None:
+                    new_net["psk"] = f"\"{password}\""
+                    new_net["key_mgmt"] = "WPA-PSK"
+                else:
+                    new_net["key_mgmt"] = "NONE"
+                nets.append(new_net)
+            elif password is not None:
+                saved_entry["psk"] = f"\"{password}\""
+            write_wpa_conf(header, nets)
+            wpa_cli("enable_network", "all")
+            run_cmd(["/usr/bin/networkctl", "reconfigure", IFACE], sudo=True)
+            return 0
+        else:
+            if created_new:
+                wpa_cli("remove_network", nid)
+            wpa_cli("enable_network", "all")
+            wpa_cli("reconnect")
+            return 1
+
+    # Fallback to real nmcli if ever called with something else
+    rc, out = run_cmd(["/usr/bin/nmcli.real"] + args)
+    if out:
+        sys.stdout.write(out)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

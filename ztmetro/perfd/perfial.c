@@ -123,6 +123,8 @@ const char *perfial_gpu(void)
 
 const char *perfial_battery_current(void)
 {
+	if (ial.loaded && strstr(ial.battery, "qcom-battery"))
+		return "/dev/null";
 	return ial.loaded && ial.battery[0] ? ial.battery : S9_BATTERY;
 }
 

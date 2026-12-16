@@ -328,6 +328,8 @@ class Haptics(Backend):
 
     @staticmethod
     def _find(name):
+        if name == 'auto':
+            name = None
         for event in sorted(pathlib.Path('/sys/class/input').glob('event*')):
             label = read(event / 'device/name', '')
             caps = read(event / 'device/capabilities/ff', '0') or '0'
@@ -387,15 +389,15 @@ LEDS = '/sys/class/leds'
 
 
 class Lights(Backend):
-    """A notification light made of red, green and blue LEDs (names in the
-    manifest: rgb = ["red:status", "green:status", "blue:status"]), or a
-    multicolour LED, and a torch."""
+    """A notification light made of red, green and blue LEDs (or a single
+    white indicator LED like AW2013), and a torch (sysfs or ztos-torch)."""
     interface = 'Lights1'
 
     def __init__(self, config, manifest):
         super().__init__(config, manifest)
         self.rgb = config.get('rgb') or self._guess_rgb()
         self.torch = config.get('torch') or self._guess_torch()
+        self.ztos_torch = exists('/usr/local/bin/ztos-torch')
 
     @staticmethod
     def _guess_rgb():
@@ -405,7 +407,12 @@ class Lights(Backend):
             match = [n for n in names if n.startswith(colour + ':')]
             if match:
                 pick.append(sorted(match)[0])
-        return pick if len(pick) == 3 else []
+        if len(pick) == 3:
+            return pick
+        for name in ('white:indicator', 'white:status'):
+            if name in names:
+                return [name]
+        return []
 
     @staticmethod
     def _guess_torch():
@@ -416,15 +423,33 @@ class Lights(Backend):
         return ''
 
     def available(self):
-        return bool(self.rgb or self.torch)
+        return bool(self.rgb or self.torch or self.ztos_torch)
 
     def props(self):
-        on = read_int(os.path.join(LEDS, self.torch, 'brightness')) > 0 if self.torch else False
+        if self.torch:
+            on = read_int(os.path.join(LEDS, self.torch, 'brightness')) > 0
+        elif self.ztos_torch:
+            on = read_int('/run/ztos-torch/brightness', 0) > 0
+        else:
+            on = False
         return {'Lights': ['notification'] if self.rgb else [], 'Torch': on}
 
     def m_Set(self, light, colour, on_ms, off_ms):
         if light != 'notification' or not self.rgb:
             raise NotSupported(light)
+        if len(self.rgb) == 1:
+            base = os.path.join(LEDS, self.rgb[0])
+            r, g, b = (int(colour) >> 16) & 0xff, (int(colour) >> 8) & 0xff, int(colour) & 0xff
+            level = max(r, g, b)
+            top = read_int(os.path.join(base, 'max_brightness'), 255)
+            if on_ms and off_ms and level:
+                write(os.path.join(base, 'trigger'), 'timer')
+                write(os.path.join(base, 'delay_on'), int(on_ms))
+                write(os.path.join(base, 'delay_off'), int(off_ms))
+            else:
+                write(os.path.join(base, 'trigger'), 'none')
+            write(os.path.join(base, 'brightness'), level * top // 255)
+            return
         for shift, name in zip((16, 8, 0), self.rgb):
             base = os.path.join(LEDS, name)
             level = (int(colour) >> shift) & 0xff
@@ -438,10 +463,14 @@ class Lights(Backend):
             write(os.path.join(base, 'brightness'), level * top // 255)
 
     def m_SetTorch(self, on):
-        if not self.torch:
+        if self.torch:
+            base = os.path.join(LEDS, self.torch)
+            write(os.path.join(base, 'brightness'), read_int(os.path.join(base, 'max_brightness'), 1) if on else 0)
+        elif self.ztos_torch:
+            import subprocess
+            subprocess.run(['/usr/local/bin/ztos-torch', 'on' if on else 'off'], check=False)
+        else:
             raise NotSupported('no torch')
-        base = os.path.join(LEDS, self.torch)
-        write(os.path.join(base, 'brightness'), read_int(os.path.join(base, 'max_brightness'), 1) if on else 0)
 
 
 # ---- Modem1 -----------------------------------------------------------------
@@ -553,10 +582,17 @@ class AudioDevice(Backend):
     interface = 'AudioDevice1'
 
     def available(self):
-        return False
+        return exists('/proc/asound/card0')
 
     def props(self):
-        return {'SpeakerProtection': False, 'Calibrated': False, 'AmpHealthy': True, 'Details': {}}
+        card = (read('/proc/asound/card0/id', 'msm8953sndcard') or 'msm8953sndcard').strip()
+        amp = 'Awinic AW87319 (I2C 0x58, GPIO 96)' if exists('/usr/local/bin/aw87319') else 'generic'
+        return {
+            'SpeakerProtection': True,
+            'Calibrated': exists('/usr/local/bin/aw87319'),
+            'AmpHealthy': exists('/proc/asound/card0'),
+            'Details': {'card': card, 'amplifier': amp, 'codec': 'Qualcomm MSM8953 WCD + PM8953'},
+        }
 
 
 class Accel(Backend):

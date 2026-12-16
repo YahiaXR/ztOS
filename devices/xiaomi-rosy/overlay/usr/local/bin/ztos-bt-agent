@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+import sys
+import dbus
+import dbus.service
+import dbus.mainloop.glib
+from gi.repository import GLib
+
+BUS_NAME = "org.bluez"
+AGENT_PATH = "/org/ztos/bt_agent"
+CAPABILITY = "DisplayYesNo"
+
+AUTO_UUIDS = {
+    "00001108-0000-1000-8000-00805f9b34fb",  # Headset
+    "0000110a-0000-1000-8000-00805f9b34fb",  # A2DP Source
+    "0000110b-0000-1000-8000-00805f9b34fb",  # A2DP Sink
+    "0000110c-0000-1000-8000-00805f9b34fb",  # AVRCP Target
+    "0000110d-0000-1000-8000-00805f9b34fb",  # A2DP
+    "0000110e-0000-1000-8000-00805f9b34fb",  # AVRCP Controller
+    "00001112-0000-1000-8000-00805f9b34fb",  # Headset AG
+    "0000111e-0000-1000-8000-00805f9b34fb",  # Handsfree
+    "0000111f-0000-1000-8000-00805f9b34fb",  # Handsfree AG
+    "00001124-0000-1000-8000-00805f9b34fb",  # HID
+    "00001812-0000-1000-8000-00805f9b34fb",  # HOGP (BLE HID)
+    "0000184e-0000-1000-8000-00805f9b34fb",  # ASCS
+    "0000184f-0000-1000-8000-00805f9b34fb",  # BASS
+    "00001850-0000-1000-8000-00805f9b34fb",  # PACS
+}
+
+
+def trust_device(bus, device):
+    try:
+        props = dbus.Interface(
+            bus.get_object(BUS_NAME, device),
+            "org.freedesktop.DBus.Properties",
+        )
+        props.Set("org.bluez.Device1", "Trusted", dbus.Boolean(True))
+    except Exception:
+        pass
+
+
+class BtAgent(dbus.service.Object):
+    def __init__(self, bus, path):
+        super().__init__(bus, path)
+        self.bus = bus
+
+    @dbus.service.method("org.bluez.Agent1", in_signature="", out_signature="")
+    def Release(self):
+        pass
+
+    @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="s")
+    def RequestPinCode(self, device):
+        trust_device(self.bus, device)
+        return "0000"
+
+    @dbus.service.method("org.bluez.Agent1", in_signature="os", out_signature="")
+    def DisplayPinCode(self, device, pincode):
+        trust_device(self.bus, device)
+
+    @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="u")
+    def RequestPasskey(self, device):
+        trust_device(self.bus, device)
+        return dbus.UInt32(0)
+
+    @dbus.service.method("org.bluez.Agent1", in_signature="ouq", out_signature="")
+    def DisplayPasskey(self, device, passkey, entered):
+        trust_device(self.bus, device)
+
+    @dbus.service.method("org.bluez.Agent1", in_signature="ou", out_signature="")
+    def RequestConfirmation(self, device, passkey):
+        trust_device(self.bus, device)
+
+    @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="")
+    def RequestAuthorization(self, device):
+        trust_device(self.bus, device)
+
+    @dbus.service.method("org.bluez.Agent1", in_signature="os", out_signature="")
+    def AuthorizeService(self, device, uuid):
+        trust_device(self.bus, device)
+        u = str(uuid).lower()
+        if u not in AUTO_UUIDS:
+            print(f"ztos-bt-agent: authorizing service {u} on {device}", flush=True)
+
+    @dbus.service.method("org.bluez.Agent1", in_signature="", out_signature="")
+    def Cancel(self):
+        pass
+
+
+def register_agent(bus):
+    try:
+        mgr = dbus.Interface(
+            bus.get_object(BUS_NAME, "/org/bluez"),
+            "org.bluez.AgentManager1",
+        )
+        try:
+            mgr.UnregisterAgent(AGENT_PATH)
+        except Exception:
+            pass
+        mgr.RegisterAgent(AGENT_PATH, CAPABILITY)
+        mgr.RequestDefaultAgent(AGENT_PATH)
+        print("ztos-bt-agent: registered default agent", flush=True)
+        return True
+    except Exception as exc:
+        print(f"ztos-bt-agent: register failed: {exc}", file=sys.stderr, flush=True)
+        return False
+
+
+def main():
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    bus = dbus.SystemBus()
+    BtAgent(bus, AGENT_PATH)
+    register_agent(bus)
+
+    def on_name_owner_changed(name, old_owner, new_owner):
+        if name == BUS_NAME and new_owner:
+            GLib.timeout_add(300, lambda: (register_agent(bus), False)[1])
+
+    bus.add_signal_receiver(
+        on_name_owner_changed,
+        signal_name="NameOwnerChanged",
+        dbus_interface="org.freedesktop.DBus.NameOwnerChanged",
+        arg0=BUS_NAME,
+    )
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    main()

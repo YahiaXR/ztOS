@@ -1,0 +1,15 @@
+[Unit]
+Description=ztOS Offline Battery Charging UI
+DefaultDependencies=no
+After=systemd-udevd.service local-fs.target
+Conflicts=greetd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ztos-charger
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=ztos-charger.target

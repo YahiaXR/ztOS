@@ -1,0 +1,51 @@
+#!/bin/sh
+# What greetd starts for the ztMETRO session on xiaomi-rosy (MSM8953 / Adreno 506).
+log=${XDG_STATE_HOME:-$HOME/.local/state}/ztmetro.log
+mkdir -p "$(dirname "$log")"
+for i in 4 3 2 1; do [ -f "$log.$i" ] && mv -f "$log.$i" "$log.$((i+1))"; done
+[ -f "$log" ] && mv "$log" "$log.1"
+
+# Mobile Qt, Wayland, WebKit, and Adreno 506 (freedreno) GMEM settings
+export QT_QPA_PLATFORM=wayland
+export QT_QUICK_CONTROLS_MOBILE=true
+export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
+export QSG_RENDER_LOOP=threaded
+export QML_ENABLE_DISK_CACHE=1
+export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
+export ZTMETRO_NO_PLANE=1
+systemctl --user unset-environment FD_MESA_DEBUG MESA_GLTHREAD >/dev/null 2>&1 || true
+systemctl --user set-environment \
+	QT_QPA_PLATFORM=wayland \
+	QT_QUICK_CONTROLS_MOBILE=true \
+	QT_WAYLAND_DISABLE_WINDOWDECORATION=1 \
+	QSG_RENDER_LOOP=threaded \
+	QML_ENABLE_DISK_CACHE=1 \
+	WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 >/dev/null 2>&1 || true
+
+# A Waydroid session left from the shell before this one lost its display:
+# restart it once the new display exists.
+if systemctl --user -q is-active ztos-waydroid-session.service 2>/dev/null; then
+	(i=0; while [ ! -S "$XDG_RUNTIME_DIR/wayland-0" ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done
+	 sleep 2; systemctl --user try-restart ztos-waydroid-session.service) >/dev/null 2>&1 &
+fi
+
+style=$(sed -n 's/^[[:space:]]*style[[:space:]]*=[[:space:]]*\([A-Za-z0-9]*\).*/\1/p' \
+	"${XDG_CONFIG_HOME:-$HOME/.config}/ztmetro/config" 2>/dev/null | tail -n 1)
+case "$style" in dotmatrix|1) style=dotmatrix ;; *) style=metro ;; esac
+export ZTRF_SHELL_STYLE=$style
+envf=${XDG_CONFIG_HOME:-$HOME/.config}/ztmetro/env
+[ -f "$envf" ] && { set -a; . "$envf"; set +a; }
+systemctl --user set-environment ZTRF_SHELL_STYLE=$style >/dev/null 2>&1 || true
+
+if [ ! -e /run/ztoscsf-sensord.ctl ] && command -v zrn-iio-orient >/dev/null 2>&1; then
+	pkill -x zrn-iio-orient 2>/dev/null; pkill -x monitor-sensor 2>/dev/null
+	setsid zrn-iio-orient </dev/null >/dev/null 2>&1 &
+fi
+
+/usr/local/bin/ztmetro >"$log" 2>&1 &
+pid=$!
+trap 'kill -TERM $pid 2>/dev/null' TERM INT HUP
+wait $pid; status=$?
+while kill -0 $pid 2>/dev/null; do wait $pid; status=$?; done
+echo "$(date '+%F %T') ztmetro-session: the shell ended with status $status" >>"$log"
+exit "$status"

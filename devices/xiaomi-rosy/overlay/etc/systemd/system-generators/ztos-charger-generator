@@ -1,0 +1,6 @@
+#!/bin/sh
+normal_dir="${1:-/run/systemd/generator}"
+if grep -qE 'androidboot\.mode=(charger|lpm)' /proc/cmdline 2>/dev/null; then
+    mkdir -p "$normal_dir"
+    ln -sf /etc/systemd/system/ztos-charger.target "$normal_dir/default.target"
+fi

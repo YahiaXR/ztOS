@@ -1,8 +1,15 @@
 # Hardware units for xiaomi-rosy
+enable msm-firmware-loader.service
+enable msm-firmware-loader-unpack.service
 enable rmtfs.service
+enable wifi-nonht.service
 enable aw87319.service
 enable zrn-bluetooth.service
+enable ztos-bt-agent.service
+enable zrn-flash.service
+enable zrn-camera.service
 enable ztos-fastcharge.service
 enable ztos-gpu-tuning.service
+enable ztos-memory-policy.service
 enable ztoscorenetworking-modem.service
 enable ztoscorenetworking.service
