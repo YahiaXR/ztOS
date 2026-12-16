@@ -1,0 +1,13 @@
+[Unit]
+Description=ztOS Fast Charging Optimizer
+DefaultDependencies=no
+After=systemd-udevd.service sysinit.target
+Before=multi-user.target ztos-charger.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ztos-fastcharge
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target ztos-charger.target

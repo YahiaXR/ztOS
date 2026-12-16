@@ -1,0 +1,32 @@
+#!/bin/sh
+set -u
+CHG=/sys/class/power_supply/qcom-smbchg-usb
+BAT=/sys/class/power_supply/qcom-battery
+[ -d "$CHG" ] || exit 0
+online=$(cat "$CHG/online" 2>/dev/null || echo 0)
+[ "$online" = "1" ] || exit 0
+
+usb_type=$(cat "$CHG/usb_type" 2>/dev/null || echo "")
+temp=$(cat "$BAT/temp" 2>/dev/null || echo 250)
+fcc_max=$(cat "$CHG/constant_charge_current_max" 2>/dev/null || echo 1000000)
+
+active_type=$(printf "%s\n" "$usb_type" | sed -n "s/.*\[\([^]]*\)\].*/\1/p")
+
+if [ "$temp" -lt 420 ] 2>/dev/null; then
+    case "$active_type" in
+        DCP|CDP) ilim=2000000 ;;
+        *)       ilim=900000 ;;
+    esac
+    fcc=2000000
+else
+    case "$active_type" in
+        DCP|CDP) ilim=1000000 ;;
+        *)       ilim=500000 ;;
+    esac
+    fcc=1000000
+fi
+
+[ "$fcc_max" -lt "$fcc" ] 2>/dev/null && fcc="$fcc_max"
+
+printf "%s\n" "$ilim" > "$CHG/input_current_limit" 2>/dev/null || true
+printf "%s\n" "$fcc" > "$CHG/constant_charge_current" 2>/dev/null || true

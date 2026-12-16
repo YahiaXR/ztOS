@@ -1,0 +1,43 @@
+#!/bin/bash
+set -e
+
+# Wait for QRTR node 0 to appear (up to 15 seconds)
+for i in $(seq 1 30); do
+    if qrtr-lookup 2>/dev/null | grep -q "Voice service"; then
+        break
+    fi
+    sleep 0.5
+done
+
+if ! qrtr-lookup 2>/dev/null | grep -q "Voice service"; then
+    echo "ztoscorenetworking-modem: Modem Voice service not found on QRTR" >&2
+    exit 1
+fi
+
+qmicli -d qrtr://0 --dms-set-operating-mode=online 2>/dev/null || true
+
+STATUS=$(timeout 5 qmicli -d qrtr://0 --uim-get-card-status 2>/dev/null || true)
+if echo "$STATUS" | grep -qi "session doesn"; then
+    AID=$(echo "$STATUS" | grep -oE "([0-9A-Fa-f]{2}:){15}[0-9A-Fa-f]{2}" | head -1 | tr -d ":")
+    if [ -n "$AID" ]; then
+        echo "ztoscorenetworking-modem: Provisioning slot 1 with AID $AID"
+        timeout 5 qmicli -d qrtr://0 --uim-change-provisioning-session="session-type=primary-gw-provisioning,activate=yes,slot=1,aid=$AID" 2>/dev/null || true
+    fi
+fi
+
+systemctl unmask ModemManager.service 2>/dev/null || true
+systemctl start ModemManager.service 2>/dev/null || true
+
+for i in $(seq 1 90); do
+    if mmcli -L 2>/dev/null | grep -q "Modem/0"; then
+        echo "ztoscorenetworking-modem: Found Modem 0, enabling..."
+        if mmcli -m 0 -e 2>/dev/null; then
+            echo "ztoscorenetworking-modem: Modem 0 enabled successfully"
+            exit 0
+        fi
+    fi
+    sleep 0.5
+done
+
+echo "ztoscorenetworking-modem: Modem 0 initialization passed to daemon"
+exit 0

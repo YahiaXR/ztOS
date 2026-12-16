@@ -1,0 +1,11 @@
+[Unit]
+Description=GPU and Performance Tuning for Xiaomi Redmi 5
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo 320000000 > /sys/class/devfreq/1c00000.gpu/min_freq 2>/dev/null || true'
+
+[Install]
+WantedBy=multi-user.target

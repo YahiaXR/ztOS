@@ -6,7 +6,20 @@ This fork tracks the Redmi 5 (`xiaomi-rosy`) device bring-up, kernel, drivers, a
 
 > **Beta notice:** Your warranty is now void. Back up your stock partitions (`persist`, `modem`, `fsg`, `fsc`, `modemst1`, `modemst2`) before flashing or modifying partitions. You assume all risk.
 
-**Jump to:** [Device Specs](#device-specs) · [Status](#status) · [System Components](#system-components) · [Roadmap](#roadmap) · [License](#license)
+**Jump to:** [Port Structure](#port-structure) · [Device Specs](#device-specs) · [Status](#status) · [System Components](#system-components) · [Submitting to devices.ztos.online](#submitting-to-devicesztosonline) · [License](#license)
+
+---
+
+## Port Structure
+
+| Path | What it is |
+|---|---|
+| [`devices/xiaomi-rosy/README.md`](devices/xiaomi-rosy/README.md) | Hardware bring-up overview, flashing steps, and overlay provenance |
+| [`devices/xiaomi-rosy/device.toml`](devices/xiaomi-rosy/device.toml) | `ztos-devices` / `ztConflo` device manifest (`msm8953`, `lk2nd-msm8953`) |
+| [`devices/xiaomi-rosy/layer.sh`](devices/xiaomi-rosy/layer.sh) | Device layer installer script (vendor manifest, overlay, AW87319, `ztoscorenetworkingd-mm`) |
+| [`devices/xiaomi-rosy/packages.txt`](devices/xiaomi-rosy/packages.txt) | Required Arch Linux ARM packages |
+| [`devices/xiaomi-rosy/userspace/`](devices/xiaomi-rosy/userspace/) | Clean C source and Makefile for the AW87319 speaker amplifier controller |
+| [`docs/devices/xiaomi-rosy/device.json`](docs/devices/xiaomi-rosy/device.json) | Device entry prepared for `https://devices.ztos.online/` |
 
 ---
 
@@ -18,10 +31,10 @@ This fork tracks the Redmi 5 (`xiaomi-rosy`) device bring-up, kernel, drivers, a
 | SoC | Qualcomm Snapdragon 450 (`msm8953`, 8× ARM Cortex-A53 `aarch64`) |
 | GPU | Qualcomm Adreno 506 (Freedreno / Mesa OpenGL ES) |
 | Memory | 3 GB LPDDR3 (`2.7 GiB` usable Linux RAM) |
-| Storage | 32 GB eMMC (`24.2 GiB` ext4 root on `/dev/mmcblk0p49`) + microSD (`/mnt/sdcard`) |
-| Display | `720×1440` DSI panel (`60 Hz`) |
-| Touchscreen | `generic ft5x06 (d0)` multi-touch |
-| Rear Camera | Sony `IMX486` (QCOM CAMSS + VCM autofocus) |
+| Storage | 16 / 32 GB eMMC + microSD |
+| Display | `720×1440` IPS LCD DSI panel (`60 Hz`, `1.67×` UI scale) |
+| Touchscreen | FocalTech `ft5x06` multi-touch |
+| Cameras | Rear 12 MP Sony `IMX486` (`dw9714` VCM autofocus) + Front 5 MP `OV5675` (QCOM CAMSS) |
 | Kernel | `7.1.3-msm8953` (`#3-postmarketos-qcom-msm8953 SMP PREEMPT`) |
 | Bootloader | `lk2nd` |
 | OS Base | Arch Linux ARM (`aarch64`), systemd, `ztOS 0.2.3-BETA-1.3` |
@@ -45,16 +58,16 @@ Xiaomi Redmi 5 (`xiaomi-rosy`, Snapdragon 450 `msm8953`), Linux `7.1.3-msm8953`.
 | Input | Power & volume keys | Works | Screen off/on, volume control |
 | GPU | Adreno 506 (Freedreno) | Works | OpenGL ES hardware acceleration |
 | CPU | 8× Cortex-A53, frequency scaling | Works | All 8 cores online with cpufreq scaling |
-| Audio | Speaker, earpiece, PipeWire | Works | `xiaomi-rosy` ALSA/PipeWire + `aw87319` amplifier |
-| Modem | Calls & audio routing | Works | `ModemManager` + Q6Voice (`hw:0,4` `VoiceMMode1`) |
-| Modem | SMS & cellular registration | Works | `ztoscorenetworkingd` (`libmm-glib`) |
-| Camera | Rear (`IMX486`) | Partial | QCOM CAMSS + VCM focus working; front camera untested |
-| Network | Wi-Fi | Works | NetworkManager Wi-Fi join/scan |
-| Network | Bluetooth | Works | Scanning and pairing |
+| Audio | Speaker, earpiece, headphones, mic | Works | `xiaomi-rosy` ALSA UCM2, PipeWire QDSP6 tuning, and `aw87319` speaker amplifier |
+| Modem | Calls, SMS, SIM | Works | `ModemManager` + QMI/QRTR + Q6Voice (`hw:0,4` `VoiceMMode1`) |
+| Camera | Rear `IMX486` & Front `OV5675` | Works | QCOM CAMSS Bayer ISP (`ztcamera` + `ztos-camera-setup`) and VCM autofocus |
+| Network | Wi-Fi | Works | WCN3620 (`power_save off`) |
+| Network | Bluetooth | Works | WCN3620 (`zrn-bluetooth` + PipeWire A2DP / HFP AG) |
 | Network | USB networking | Works | `ssh alarm@172.16.42.1` |
-| Storage | Internal eMMC + microSD | Works | Rootfs on `/dev/mmcblk0p49`, microSD mounted on `/mnt/sdcard` |
-| Sensors & Flash | Torch, proximity, ambient light | Works | Torch toggle, call proximity blanking, brightness |
-| Other | Fingerprint, GPS | Not started | Hardware present; not yet integrated |
+| Storage | Internal eMMC + microSD | Works | Rootfs on `userdata`, microSD card supported |
+| Sensors & LED | Ambient light, accel, gyro, notification LED | Works | Generic `ztOSIAL` backends; `white:indicator` sysfs LED permissions |
+| Waydroid | Android apps | Broken | Kernel lacks `CONFIG_ANDROID_BINDERFS` |
+| Other | Mobile data, proximity, GPS | Untested | Modem data/proximity/GPS not yet verified |
 
 ### Software
 
@@ -75,17 +88,18 @@ Xiaomi Redmi 5 (`xiaomi-rosy`, Snapdragon 450 `msm8953`), Linux `7.1.3-msm8953`.
 |---|---|
 | `ztmetro` | Wayland compositor and shell (Start, app list, Action Centre, keyboard, lock screen) |
 | `ztoscsf` | Sensor hub and sensor daemon framework (`ztoscsf-sensord`) |
-| `ztoscorenetworkingd` | Modem, voice calls (`Q6Voice`), SMS, and mobile data management (`ModemManager`) |
-| `ztos-sounds` | System sound and media volume mixer over PipeWire |
-| `ztosial` | ztOS Interface Abstraction Layer hardware backend |
+| `ztoscorenetworkingd-mm` | Qualcomm `ModemManager` + Q6Voice (`hw:0,4`) daemon (`ztmetro/modemd/ztoscorenetworkingd-mm.c`) |
+| `ztcamera` | Lumia Camera app with Qualcomm CAMSS Bayer ISP & VCM focus (`ztmetro/camera/camss-isp.h`) |
+| `aw87319` | Userspace I2C/GPIO controller for the AW87319 speaker amplifier (`devices/xiaomi-rosy/userspace/aw87319.c`) |
+| `ztosial` | ztOS Interface Abstraction Layer (`devices/xiaomi-rosy/vendor/ztos/manifest.toml`) |
 
 ---
 
-## Roadmap
+## Submitting to devices.ztos.online
 
-1. Upload the complete `devices/xiaomi-rosy/` device layer (overlays, ALSA/WirePlumber profiles, systemd/udev rules).
-2. Upload the `7.1.3-msm8953` kernel configuration, DTS, firmware packaging, and `lk2nd` boot image build scripts.
-3. Add step-by-step Redmi 5 (`rosy`) flashing and installation instructions.
+1. Place a real photo of your Redmi 5 running stock ztOS at `docs/devices/xiaomi-rosy/photo.jpg` (JPEG/PNG/WebP under 3 MB).
+2. Add `"xiaomi-rosy"` to `docs/devices/index.json` (or submit directly using the **Add your port** form on [devices.ztos.online](https://devices.ztos.online/) with the metadata in [`docs/devices/xiaomi-rosy/device.json`](docs/devices/xiaomi-rosy/device.json)).
+3. Open a pull request to `Zerone-Laboratories/ztOS` from `port/xiaomi-rosy` (leaving unrelated feature branches separate).
 
 ---
 

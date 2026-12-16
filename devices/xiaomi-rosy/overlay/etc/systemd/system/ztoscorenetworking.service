@@ -1,0 +1,12 @@
+[Unit]
+Description=Modem state and call/Q6Voice routing for ztOS (ModemManager + QDSP6)
+After=ModemManager.service ztoscorenetworking-modem.service
+Wants=ModemManager.service ztoscorenetworking-modem.service
+
+[Service]
+ExecStart=/usr/local/sbin/ztoscorenetworkingd
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical.target

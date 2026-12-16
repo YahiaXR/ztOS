@@ -1,0 +1,12 @@
+[Unit]
+Description=Qualcomm WCNSS Bluetooth Controller Bringup
+Before=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c "for i in $(seq 1 30); do [ -d /sys/class/bluetooth/hci0 ] && break; sleep 1; done; /usr/bin/rfkill unblock bluetooth"
+
+[Install]
+WantedBy=multi-user.target

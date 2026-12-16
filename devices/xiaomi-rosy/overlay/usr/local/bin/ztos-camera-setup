@@ -1,0 +1,31 @@
+#!/bin/sh
+if [ ! -e /dev/media0 ] || [ ! -e /dev/video0 ]; then
+    exit 0
+fi
+media-ctl -d /dev/media0 -r 2>/dev/null || true
+
+# Front camera: OV5675 -> CSIPHY2 -> CSID0 -> ISPIF0 -> VFE0_RDI0 (/dev/video0)
+if media-ctl -d /dev/media0 -p 2>/dev/null | grep -q "ov5675 5-0036"; then
+    media-ctl -d /dev/media0 -l "\"msm_csiphy2\":1->\"msm_csid0\":0[1]" 2>/dev/null || true
+    media-ctl -d /dev/media0 -l "\"msm_csid0\":1->\"msm_ispif0\":0[1]" 2>/dev/null || true
+    media-ctl -d /dev/media0 -l "\"msm_ispif0\":1->\"msm_vfe0_rdi0\":0[1]" 2>/dev/null || true
+    for ent in "ov5675 5-0036:0" "msm_csiphy2:0" "msm_csiphy2:1" "msm_csid0:0" "msm_csid0:1" "msm_ispif0:0" "msm_ispif0:1" "msm_vfe0_rdi0:0" "msm_vfe0_rdi0:1"; do
+        entity="${ent%:*}"
+        pad="${ent#*:}"
+        media-ctl -d /dev/media0 -V "\"$entity\":$pad[fmt:SGRBG10_1X10/2592x1944]" 2>/dev/null || true
+    done
+    v4l2-ctl -d /dev/video0 --set-fmt-video=width=2592,height=1944,pixelformat=pgAA >/dev/null 2>&1 || true
+fi
+
+# Rear camera: IMX486 12MP -> CSIPHY0 -> CSID1 -> ISPIF1 -> VFE0_RDI1 (/dev/video1)
+if [ -e /dev/video1 ] && media-ctl -d /dev/media0 -p 2>/dev/null | grep -q "imx486 4-001a"; then
+    media-ctl -d /dev/media0 -l "\"msm_csiphy0\":1->\"msm_csid1\":0[1]" 2>/dev/null || true
+    media-ctl -d /dev/media0 -l "\"msm_csid1\":1->\"msm_ispif1\":0[1]" 2>/dev/null || true
+    media-ctl -d /dev/media0 -l "\"msm_ispif1\":1->\"msm_vfe0_rdi1\":0[1]" 2>/dev/null || true
+    for ent in "imx486 4-001a:0" "msm_csiphy0:0" "msm_csiphy0:1" "msm_csid1:0" "msm_csid1:1" "msm_ispif1:0" "msm_ispif1:1" "msm_vfe0_rdi1:0" "msm_vfe0_rdi1:1"; do
+        entity="${ent%:*}"
+        pad="${ent#*:}"
+        media-ctl -d /dev/media0 -V "\"$entity\":$pad[fmt:SRGGB10_1X10/4032x3016]" 2>/dev/null || true
+    done
+    v4l2-ctl -d /dev/video1 --set-fmt-video=width=4032,height=3016,pixelformat=pRAA >/dev/null 2>&1 || true
+fi

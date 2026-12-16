@@ -1,0 +1,8 @@
+# Hardware units for xiaomi-rosy
+enable rmtfs.service
+enable aw87319.service
+enable zrn-bluetooth.service
+enable ztos-fastcharge.service
+enable ztos-gpu-tuning.service
+enable ztoscorenetworking-modem.service
+enable ztoscorenetworking.service

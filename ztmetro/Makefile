@@ -70,10 +70,10 @@ CORE_DEPS = $(CORE) core/zrnboard.h retro/dotmatrix.h retro/dm-chrome.h retro/dm
 APP_BUILD = $(CC) $(CFLAGS) $(WARN) -Icore $(shell pkg-config --cflags $(APP_PKGS)) $(IAL_FLAGS)
 APP_LIBS = $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(APP_PKGS)) $(IAL_LIBS) -lm
 
-# ztCamera: the camera, in the Lumia Camera look (see camera/CAMERA-DRIVERS.md
-# for why its viewfinder runs against a source that is not a sensor)
-camera/ztcamera: camera/ztcamera.c $(CORE_DEPS)
-	$(APP_BUILD) -o $@ camera/ztcamera.c $(CORE) $(APP_LIBS)
+# ztCamera: the camera, in the Lumia Camera look (with Qualcomm CAMSS Bayer ISP
+# + VCM autofocus support on devices that expose /dev/videoN raw pipelines)
+camera/ztcamera: camera/ztcamera.c camera/camss-isp.h $(CORE_DEPS)
+	$(APP_BUILD) -o $@ camera/ztcamera.c $(CORE) $(APP_LIBS) -ljpeg -lpthread
 
 # the passcode daemon (root) and its tool; Settings and the shell speak to it
 # through passcoded/passcode-proto.h
@@ -125,6 +125,10 @@ sensord/ztoscsf-sensord: sensord/ztoscsf-sensord.c
 # the modem's state for the shell (signal, operator, data), and airplane mode, SMS
 modemd/ztoscorenetworkingd: modemd/ztoscorenetworkingd.c
 	$(CC) $(CFLAGS) $(WARN) -o $@ modemd/ztoscorenetworkingd.c
+
+# ModemManager + Q6Voice backend for Qualcomm MSM devices (e.g. xiaomi-rosy)
+modemd/ztoscorenetworkingd-mm: modemd/ztoscorenetworkingd-mm.c
+	$(CC) $(CFLAGS) $(WARN) $$(pkg-config --cflags mm-glib gio-2.0 alsa) -o $@ modemd/ztoscorenetworkingd-mm.c $$(pkg-config --libs mm-glib gio-2.0 alsa)
 
 # notifications from other programs, what is playing, and push
 notifyd/ztnotifyd: notifyd/ztnotifyd.c
@@ -316,7 +320,7 @@ install-desktop: $(DESKTOP)
 	fc-cache -f >/dev/null 2>&1 || true
 
 clean:
-	rm -f sound/ztsound osial/ztosial auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps xdg-shell-protocol.h settings/ztsettings devtest/zrndevtest devices/ztdevices power/ztpower perfd/zrnperfd passcoded/zrn-passcoded passcoded/zrn-passcode touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd coru/ztoscoru notifyd/ztnotifyd splash/ztos-splash \
+	rm -f sound/ztsound osial/ztosial auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps xdg-shell-protocol.h settings/ztsettings devtest/zrndevtest devices/ztdevices power/ztpower perfd/zrnperfd passcoded/zrn-passcoded passcoded/zrn-passcode touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd modemd/ztoscorenetworkingd-mm coru/ztoscoru notifyd/ztnotifyd splash/ztos-splash \
 		phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles store/ztstore camera/ztcamera core/viewporter-protocol.c core/viewporter-client-protocol.h \
 		core/xdg-shell-client-protocol.h core/xdg-shell-protocol.c
 

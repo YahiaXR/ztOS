@@ -1,0 +1,12 @@
+[Unit]
+Description=AW87319 External Speaker Amplifier Initialization
+After=sound.target alsa-restore.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/aw87319 init
+ExecStop=/usr/local/bin/aw87319 stop
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,72 @@
+# Xiaomi Redmi 5 (xiaomi-rosy) ztOSIAL manifest
+
+[device]
+codename = "xiaomi-rosy"
+name = "Xiaomi Redmi 5"
+soc = "Qualcomm Snapdragon 450 (MSM8953)"
+gpu = "Qualcomm Adreno 506"
+form_factor = "phone"
+scale = 1.67
+capabilities = ["audio", "bluetooth", "camera", "display", "flashlight", "haptics", "lights", "perf", "power", "sensors", "sleep", "wifi"]
+
+[gsi]
+min = "0.2.1"
+
+[ial.Device1]
+backend = "generic"
+version = 1
+
+[ial.Power1]
+backend = "generic"
+version = 1
+battery = "/sys/class/power_supply/qcom-battery"
+charger = "/sys/class/power_supply/qcom-smbchg-usb"
+current_node = "/sys/class/power_supply/qcom-battery/current_now"
+
+[ial.Perf1]
+backend = "generic"
+version = 1
+gpu_devfreq = "/sys/class/devfreq/1c00000.gpu"
+
+[ial.Display1]
+backend = "generic"
+version = 1
+node = "/sys/class/backlight/backlight"
+curve = "linear"
+
+[ial.Sleep1]
+backend = "generic"
+version = 1
+method = "s2idle"
+
+[ial.Sensors1]
+backend = "generic"
+version = 1
+
+[ial.Haptics1]
+backend = "generic"
+version = 1
+device = "spmi_haptics"
+
+[ial.Lights1]
+backend = "generic"
+version = 1
+
+[ial.AudioDevice1]
+backend = "generic"
+version = 1
+
+[ial.Modem1]
+backend = "generic"
+version = 1
+
+[android]
+binder = "none"
+gralloc = "gbm"
+
+[units]
+enable = ["rmtfs.service"]
+
+[kernel]
+contract_checked = true
+soft_gaps = ["waydroid"]

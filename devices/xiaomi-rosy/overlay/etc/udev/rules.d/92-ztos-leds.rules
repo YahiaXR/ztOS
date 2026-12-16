@@ -1,0 +1,1 @@
+ACTION=="add|change", SUBSYSTEM=="leds", KERNEL=="white:indicator", RUN+="/bin/sh -c 'chmod 0666 /sys/class/leds/white:indicator/brightness /sys/class/leds/white:indicator/trigger /sys/class/leds/white:indicator/delay_on /sys/class/leds/white:indicator/delay_off 2>/dev/null || true'"

@@ -40,6 +40,8 @@
 #include <unistd.h>
 
 #include <linux/videodev2.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
+#include "camss-isp.h"
 
 #include "zrnmetrocore.h"
 #include "zrnmetrogpu.h"
@@ -91,9 +93,21 @@ static struct {
 
 	/* a camera, if the kernel ever gives us one */
 	int fd;
+	int subdev_fd;
+	bool mplane;
+	uint32_t pixfmt;
+	int raw_w, raw_h;
+	int cur_exp, cur_gain;
+	int vcm_fd;
+	int af_phase, af_pos, af_best_pos, af_wait, af_fine_lo, af_fine_hi;
+	double af_best_score;
+	float af_tap_x, af_tap_y;
+	uint32_t af_locked_at;
 	struct { void *start; size_t len; } buf[4];
 	int nbuf;
-} src = { .kind = SRC_SCENE, .w = FRAME_W, .h = FRAME_H, .rate = 15, .fd = -1 };
+} src = { .kind = SRC_SCENE, .w = FRAME_W, .h = FRAME_H, .rate = 15, .fd = -1, .subdev_fd = -1, .vcm_fd = -1, .af_tap_x = 0.5f, .af_tap_y = 0.5f };
+
+
 
 static struct {
 	enum mode mode;
@@ -149,6 +163,35 @@ static double thumb_y(void) { return zmc.height - 92; }
 
 static void chrome_redraw_mark(void) { chrome_stale = true; }
 
+static void af_start(float tx, float ty) {
+	if (tx < 0.15f) tx = 0.15f;
+	if (tx > 0.85f) tx = 0.85f;
+	if (ty < 0.15f) ty = 0.15f;
+	if (ty > 0.85f) ty = 0.85f;
+	src.af_tap_x = tx;
+	src.af_tap_y = ty;
+	if (src.vcm_fd < 0) return;
+	if (ui.ctl[1] != 0) {
+		static const int manual_pos[4] = { 340, 740, 480, 240 };
+		src.af_pos = manual_pos[ui.ctl[1] & 3];
+		src.af_phase = 3;
+		camss_vcm_set(src.vcm_fd, src.af_pos);
+		ui.focusing = false;
+		ui.focused = true;
+		src.af_locked_at = zmc_now_ms();
+		return;
+	}
+	src.af_pos = 160;
+	src.af_best_pos = 340;
+	src.af_best_score = -1.0;
+	src.af_wait = 2;
+	src.af_phase = 1;
+	camss_vcm_set(src.vcm_fd, src.af_pos);
+	ui.focusing = true;
+	ui.focused = false;
+	ui.focus_at = zmc_now_ms();
+}
+
 /* a line at the bottom of the screen for a few seconds: the Lumia's toast */
 static void note(const char *fmt, ...) {
 	va_list ap;
@@ -196,7 +239,7 @@ static void roll_scan(void) {
 	struct dirent *e;
 	while ((e = readdir(d))) {
 		size_t n = strlen(e->d_name);
-		if (n < 5 || strcmp(e->d_name + n - 4, ".png") != 0) {
+		if (n < 5 || (strcmp(e->d_name + n - 4, ".png") != 0 && strcmp(e->d_name + n - 4, ".jpg") != 0)) {
 			continue;
 		}
 		roll_count++;
@@ -225,14 +268,43 @@ static cairo_surface_t *thumb_of(cairo_surface_t *s) {
 	return t;
 }
 
+static cairo_surface_t *load_image_scaled(const char *path, int max_dim) {
+	GError *err = NULL;
+	GdkPixbuf *pb = max_dim > 0
+		? gdk_pixbuf_new_from_file_at_scale(path, max_dim, max_dim, TRUE, &err)
+		: gdk_pixbuf_new_from_file(path, &err);
+	if (!pb) {
+		if (err) g_error_free(err);
+		return cairo_image_surface_create_from_png(path);
+	}
+	int w = gdk_pixbuf_get_width(pb), h = gdk_pixbuf_get_height(pb);
+	int ch = gdk_pixbuf_get_n_channels(pb), rs = gdk_pixbuf_get_rowstride(pb);
+	const guchar *px = gdk_pixbuf_get_pixels(pb);
+	cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+	uint8_t *dst = cairo_image_surface_get_data(s);
+	int ds = cairo_image_surface_get_stride(s);
+	for (int y = 0; y < h; y++) {
+		const guchar *sr = px + y * rs;
+		uint32_t *dr = (uint32_t *)(dst + y * ds);
+		for (int x = 0; x < w; x++) {
+			uint8_t r = sr[x * ch], g = sr[x * ch + 1], b = sr[x * ch + 2];
+			uint8_t a = ch >= 4 ? sr[x * ch + 3] : 255;
+			dr[x] = ((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+		}
+	}
+	cairo_surface_mark_dirty(s);
+	g_object_unref(pb);
+	return s;
+}
+
 static void thumb_load(void) {
 	cairo_surface_destroy(last_shot);
 	last_shot = NULL;
 	if (!last_path[0]) {
 		return;
 	}
-	cairo_surface_t *s = cairo_image_surface_create_from_png(last_path);
-	if (cairo_surface_status(s) == CAIRO_STATUS_SUCCESS) {
+	cairo_surface_t *s = load_image_scaled(last_path, 220);
+	if (s && cairo_surface_status(s) == CAIRO_STATUS_SUCCESS) {
 		last_shot = thumb_of(s);
 	}
 	cairo_surface_destroy(s);
@@ -255,10 +327,20 @@ static void frame_alloc(int w, int h) {
 
 static void source_stop(void) {
 	raw_close();
+	if (src.subdev_fd >= 0) {
+		close(src.subdev_fd);
+		src.subdev_fd = -1;
+	}
+	if (src.vcm_fd >= 0) {
+		camss_vcm_close(src.vcm_fd);
+		src.vcm_fd = -1;
+		src.af_phase = 0;
+	}
 	if (src.fd >= 0) {
 		zmc_watch_fd(src.fd, NULL, NULL);
 		if (src.nbuf) {
-			enum v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+			enum v4l2_buf_type type = src.mplane ?
+				V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE : V4L2_BUF_TYPE_VIDEO_CAPTURE;
 			ioctl(src.fd, VIDIOC_STREAMOFF, &type);
 		}
 		for (int i = 0; i < src.nbuf; i++) {
@@ -275,19 +357,149 @@ static void source_stop(void) {
 	src.frame_bytes = 0;
 }
 
-/* The V4L2 path, written the ordinary way: the one part of the app this phone
- * cannot exercise, so it stays dull and standard. */
+static bool subdev_exists(const char *substr) {
+	for (int i = 0; i < 32; i++) {
+		char p[80], name[80];
+		snprintf(p, sizeof(p), "/sys/class/video4linux/v4l-subdev%d/name", i);
+		FILE *f = fopen(p, "r");
+		if (!f) continue;
+		bool match = fgets(name, sizeof(name), f) && strstr(name, substr);
+		fclose(f);
+		if (match) return true;
+	}
+	return false;
+}
+
+static void subdev_open_sensor(const char *substr, int init_exp, int init_gain) {
+	for (int i = 0; i < 32; i++) {
+		char p[80], name[80];
+		snprintf(p, sizeof(p), "/sys/class/video4linux/v4l-subdev%d/name", i);
+		FILE *f = fopen(p, "r");
+		if (!f) continue;
+		bool match = fgets(name, sizeof(name), f) && strstr(name, substr);
+		fclose(f);
+		if (match) {
+			snprintf(p, sizeof(p), "/dev/v4l-subdev%d", i);
+			src.subdev_fd = open(p, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+			if (src.subdev_fd >= 0) {
+				src.cur_exp = init_exp;
+				src.cur_gain = init_gain;
+				struct v4l2_control c1 = { .id = V4L2_CID_EXPOSURE, .value = src.cur_exp };
+				struct v4l2_control c2 = { .id = V4L2_CID_ANALOGUE_GAIN, .value = src.cur_gain };
+				ioctl(src.subdev_fd, VIDIOC_S_CTRL, &c1);
+				ioctl(src.subdev_fd, VIDIOC_S_CTRL, &c2);
+			}
+			return;
+		}
+	}
+}
+
+static void subdev_set_ctrl(uint32_t id, int val) {
+	if (src.subdev_fd < 0) return;
+	struct v4l2_control c = { .id = id, .value = val };
+	ioctl(src.subdev_fd, VIDIOC_S_CTRL, &c);
+}
+
 static bool v4l2_open(const char *dev) {
+	static bool cam_setup_done;
+	if (!cam_setup_done && access("/usr/local/bin/ztos-camera-setup", X_OK) == 0) {
+		system("/usr/local/bin/ztos-camera-setup");
+		cam_setup_done = true;
+	}
 	int fd = open(dev, O_RDWR | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0) {
 		return false;
 	}
 	struct v4l2_capability cap;
-	if (ioctl(fd, VIDIOC_QUERYCAP, &cap) != 0 ||
-			!((cap.capabilities & V4L2_CAP_DEVICE_CAPS ? cap.device_caps : cap.capabilities) & V4L2_CAP_VIDEO_CAPTURE)) {
+	if (ioctl(fd, VIDIOC_QUERYCAP, &cap) != 0) {
 		close(fd);
 		return false;
 	}
+	uint32_t caps = cap.capabilities & V4L2_CAP_DEVICE_CAPS ? cap.device_caps : cap.capabilities;
+	if (caps & V4L2_CAP_VIDEO_CAPTURE_MPLANE) {
+		bool want_rear = (strstr(dev, "video1") != NULL) && subdev_exists("imx486");
+		src.mplane = true;
+		struct v4l2_format fmt;
+		memset(&fmt, 0, sizeof(fmt));
+		fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+		fmt.fmt.pix_mp.width = want_rear ? 4032 : 2592;
+		fmt.fmt.pix_mp.height = want_rear ? 3016 : 1944;
+		fmt.fmt.pix_mp.pixelformat = want_rear ? V4L2_PIX_FMT_SRGGB10P : V4L2_PIX_FMT_SGRBG10P;
+		fmt.fmt.pix_mp.field = V4L2_FIELD_NONE;
+		fmt.fmt.pix_mp.num_planes = 1;
+		if (ioctl(fd, VIDIOC_S_FMT, &fmt) != 0 ||
+				(fmt.fmt.pix_mp.pixelformat != V4L2_PIX_FMT_SGRBG10P &&
+				 fmt.fmt.pix_mp.pixelformat != V4L2_PIX_FMT_SRGGB10P)) {
+			close(fd);
+			return false;
+		}
+		src.pixfmt = fmt.fmt.pix_mp.pixelformat;
+		src.raw_w = fmt.fmt.pix_mp.width;
+		src.raw_h = fmt.fmt.pix_mp.height;
+		src.stride = fmt.fmt.pix_mp.plane_fmt[0].bytesperline;
+		struct v4l2_requestbuffers req;
+		memset(&req, 0, sizeof(req));
+		req.count = 4;
+		req.type = fmt.type;
+		req.memory = V4L2_MEMORY_MMAP;
+		if (ioctl(fd, VIDIOC_REQBUFS, &req) != 0 || req.count < 2 || req.count > 4) {
+			close(fd);
+			return false;
+		}
+		src.fd = fd;
+		for (unsigned i = 0; i < req.count; i++) {
+			struct v4l2_plane planes[1];
+			memset(planes, 0, sizeof(planes));
+			struct v4l2_buffer b = {
+				.type = fmt.type,
+				.memory = V4L2_MEMORY_MMAP,
+				.index = i,
+				.length = 1,
+				.m.planes = planes,
+			};
+			if (ioctl(fd, VIDIOC_QUERYBUF, &b) != 0 ||
+					planes[0].length < src.stride * src.raw_h) {
+				source_stop();
+				return false;
+			}
+			src.buf[i].len = planes[0].length;
+			src.buf[i].start = mmap(NULL, planes[0].length, PROT_READ | PROT_WRITE,
+				MAP_SHARED, fd, planes[0].m.mem_offset);
+			if (src.buf[i].start == MAP_FAILED) {
+				source_stop();
+				return false;
+			}
+			src.nbuf++;
+			if (ioctl(fd, VIDIOC_QBUF, &b) != 0) {
+				source_stop();
+				return false;
+			}
+		}
+		enum v4l2_buf_type type = fmt.type;
+		if (ioctl(fd, VIDIOC_STREAMON, &type) != 0) {
+			source_stop();
+			return false;
+		}
+		if (src.pixfmt == V4L2_PIX_FMT_SRGGB10P) {
+			subdev_open_sensor("imx486", 1600, 180);
+			src.vcm_fd = camss_vcm_open();
+			af_start(0.5f, 0.5f);
+			ui.front = false;
+			frame_alloc(src.raw_h / 4, src.raw_w / 4);
+			snprintf(src.name, sizeof(src.name), "IMX486 %dx%d", src.raw_w, src.raw_h);
+		} else {
+			subdev_open_sensor("ov5675", 2016, 768);
+			ui.front = true;
+			frame_alloc(src.raw_h / 2, src.raw_w / 2);
+			snprintf(src.name, sizeof(src.name), "OV5675 %dx%d", src.raw_w, src.raw_h);
+		}
+		return true;
+	}
+	if (!(caps & V4L2_CAP_VIDEO_CAPTURE)) {
+		close(fd);
+		return false;
+	}
+	src.mplane = false;
 	struct v4l2_format fmt;
 	memset(&fmt, 0, sizeof(fmt));
 	fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -304,6 +516,7 @@ static bool v4l2_open(const char *dev) {
 		close(fd);
 		return false;
 	}
+	src.pixfmt = fmt.fmt.pix.pixelformat;
 	struct v4l2_requestbuffers req;
 	memset(&req, 0, sizeof(req));
 	req.count = 4;
@@ -676,23 +889,38 @@ static void yuyv_frame(const uint8_t *in) {
 
 static struct {
 	cairo_surface_t *shot;
+	CamssBurst *burst;
 	char path[320];
 	cairo_status_t status;
+	CamssResult res;
 	bool busy, done;
 } save;
 
 static void *save_thread(void *unused) {
 	(void)unused;
-	save.status = cairo_surface_write_to_png(save.shot, save.path);
+	if (save.burst) {
+		memset(&save.res, 0, sizeof(save.res));
+		bool ok = camss_process_to_jpeg(save.burst, save.path, &save.res);
+		save.status = ok ? CAIRO_STATUS_SUCCESS : CAIRO_STATUS_WRITE_ERROR;
+		camss_burst_free(save.burst);
+		save.burst = NULL;
+	} else {
+		save.status = cairo_surface_write_to_png(save.shot, save.path);
+	}
 	__atomic_store_n(&save.done, true, __ATOMIC_RELEASE);
 	return NULL;
 }
 
 static void capture_photo(void) {
-	cairo_surface_t *shot = NULL;
 	if (cairo_surface_status(src.frame) != CAIRO_STATUS_SUCCESS) {
 		return;
 	}
+	if (save.busy) {
+		note("still saving the last photo");
+		return;
+	}
+	cairo_surface_t *shot = NULL;
+	CamssBurst *burst = NULL;
 	if (src.kind == SRC_RAW) {
 		if (!raw.seq) {
 			note("no frame yet");
@@ -704,6 +932,24 @@ static void capture_photo(void) {
 			note("could not take a photo");
 			return;
 		}
+	} else if (src.kind == SRC_V4L2 && src.mplane && src.fd >= 0) {
+		if (src.vcm_fd >= 0 && (src.af_phase == 1 || src.af_phase == 2)) {
+			camss_vcm_set(src.vcm_fd, src.af_best_pos);
+			src.af_pos = src.af_best_pos;
+			src.af_phase = 3;
+			usleep(25000);
+		}
+		void *ptrs[4] = {0};
+		for (int i = 0; i < src.nbuf && i < 4; i++) ptrs[i] = src.buf[i].start;
+		burst = camss_capture_burst(src.fd, src.subdev_fd, ptrs, src.nbuf,
+			src.raw_w, src.raw_h, src.stride, src.pixfmt, ui.front,
+			src.cur_exp, src.cur_gain, ui.ctl[0], ui.ctl[3],
+			pow(2.0, (ui.ctl[4] - 6) * 0.45));
+		if (!burst) {
+			note("capture failed");
+			return;
+		}
+		shot = cairo_surface_reference(src.frame);
 	} else {
 		shot = cairo_surface_reference(src.frame);
 	}
@@ -712,24 +958,21 @@ static void capture_photo(void) {
 	localtime_r(&now, &tm);
 	char path[320];
 	unsigned n = 0;
+	const char *ext = burst ? "jpg" : "png";
 	do {
-		snprintf(path, sizeof(path), "%s/IMG_%02d%02d%02d_%02d%02d%02d_%u.png",
+		snprintf(path, sizeof(path), "%s/IMG_%02d%02d%02d_%02d%02d%02d_%u.%s",
 			roll_dir, tm.tm_year % 100, tm.tm_mon + 1, tm.tm_mday,
-			tm.tm_hour, tm.tm_min, tm.tm_sec, n);
+			tm.tm_hour, tm.tm_min, tm.tm_sec, n, ext);
 		n++;
 	} while (access(path, F_OK) == 0 && n < 10000);
 	if (access(path, F_OK) == 0) {
 		note("too many captures this second");
 		cairo_surface_destroy(shot);
-		return;
-	}
-	/* a full-size PNG takes seconds: on a thread, so the viewfinder keeps going */
-	if (save.busy) {
-		note("still saving the last photo");
-		cairo_surface_destroy(shot);
+		camss_burst_free(burst);
 		return;
 	}
 	save.shot = shot;
+	save.burst = burst;
 	snprintf(save.path, sizeof(save.path), "%s", path);
 	save.status = CAIRO_STATUS_SUCCESS;
 	save.done = false;
@@ -1067,7 +1310,7 @@ static void chrome_draw(cairo_t *cr) {
 	/* focus: the brackets come in while the shutter is held, and take the
 	 * accent when they lock */
 	if (ui.focusing || ui.focused) {
-		double cx = zmc.width / 2, cy = zmc.height / 2, s = ui.focused ? 46 : 58;
+		double cx = zmc.width * src.af_tap_x, cy = zmc.height * src.af_tap_y, s = ui.focused ? 40 : 54;
 		zmc_set_rgb(cr, ui.focused ? zmc.accent : 0xffffff);
 		cairo_set_line_width(cr, 2.4);
 		for (int i = 0; i < 4; i++) {
@@ -1545,6 +1788,19 @@ static void facing_toggle(void) {
 		source_start(SRC_RAW);
 		return;
 	}
+	if (src.kind == SRC_V4L2) {
+		if (subdev_exists("imx486") && subdev_exists("ov5675")) {
+			device_path = ui.front ? "/dev/video1" : "/dev/video0";
+			source_start(SRC_V4L2);
+			note("%s camera", ui.front ? "front OV5675" : "rear IMX486 12MP");
+			chrome_redraw_mark();
+			return;
+		}
+		ui.front = !ui.front;
+		note("OV5675 sensor (%s)", ui.front ? "mirrored" : "unmirrored");
+		chrome_redraw_mark();
+		return;
+	}
 	if (src.kind != SRC_SCENE) {
 		note("front/rear selection is available in test scene only");
 		return;
@@ -1597,8 +1853,8 @@ static void review_open(void) {
 	cairo_surface_destroy(review_shot);
 	review_shot = NULL;
 	if (last_path[0]) {
-		cairo_surface_t *s = cairo_image_surface_create_from_png(last_path);
-		if (cairo_surface_status(s) == CAIRO_STATUS_SUCCESS) {
+		cairo_surface_t *s = load_image_scaled(last_path, 1440);
+		if (s && cairo_surface_status(s) == CAIRO_STATUS_SUCCESS) {
 			review_shot = s;
 		} else {
 			cairo_surface_destroy(s);
@@ -1650,13 +1906,11 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 			int v = dial_index_at(c, x, y);
 			if (v != ui.ctl[c]) {
 				ui.ctl[c] = v;
+				if (c == 1) af_start(src.af_tap_x, src.af_tap_y);
 				zmc_haptic("tick");
 			}
 		} else if (down == HIT_SHUTTER && ui.mode == MODE_PHOTO) {
 			ui.shutter_at = time;
-			ui.focusing = true;
-			ui.focused = false;
-			ui.focus_at = time;
 			chrome_redraw_mark();
 			zmc_haptic("tick");
 		}
@@ -1671,6 +1925,7 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 		int v = dial_index_at(c, x, y);
 		if (v != ui.ctl[c]) {
 			ui.ctl[c] = v;
+			if (c == 1) af_start(src.af_tap_x, src.af_tap_y);
 			zmc_haptic("tick");
 		}
 		return true;
@@ -1781,6 +2036,10 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 		} else if (ui.timer_left > 0) {
 			ui.timer_left = -1;	/* a tap cancels the self-timer */
 			chrome_redraw_mark();
+		} else if (!off && src.kind == SRC_V4L2 && !ui.front) {
+			af_start((float)(x / zmc.width), (float)(y / zmc.height));
+			zmc_haptic("tick");
+			chrome_redraw_mark();
 		}
 		break;
 	default:
@@ -1807,9 +2066,14 @@ static void tick(void) {
 			chrome_redraw_mark();
 		}
 	}
-	if (ui.focusing && !ui.focused && now - ui.focus_at > 550) {
+	if (ui.focusing && !ui.focused && src.vcm_fd < 0 && now - ui.focus_at > 550) {
 		ui.focusing = false;
 		ui.focused = true;
+		src.af_locked_at = now;
+		chrome_redraw_mark();
+	}
+	if (ui.focused && !ui.focusing && now - src.af_locked_at > 1300) {
+		ui.focused = false;
 		chrome_redraw_mark();
 	}
 	if (ui.timer_left > 0) {
@@ -1855,7 +2119,402 @@ static void tick(void) {
 	}
 }
 
+typedef struct {
+	const uint8_t *in;
+	uint8_t *out;
+	int out_stride, out_w, out_h;
+	size_t raw_stride;
+	bool is_rggb, is_front;
+	const int16_t *r_wb, *g_wb, *b_wb;
+	const uint8_t *gamma_lut;
+	int y0, y1;
+	uint64_t g_sum;
+	double r_p4, g_p4, b_p4;
+	uint32_t g_cnt, wb_cnt;
+} vf_task_t;
+
+static struct {
+	pthread_mutex_t mu;
+	pthread_cond_t cv_start, cv_done;
+	pthread_t th[3];
+	vf_task_t tasks[4];
+	int gen, done_cnt;
+	bool inited;
+} vf_pool = {
+	.mu = PTHREAD_MUTEX_INITIALIZER,
+	.cv_start = PTHREAD_COND_INITIALIZER,
+	.cv_done = PTHREAD_COND_INITIALIZER,
+};
+
+static inline uint32_t vf_pack_px(int r0v, int gv, int b0v, const vf_task_t *t) {
+	int r_q = t->r_wb[r0v];
+	int g_q = t->g_wb[gv];
+	int b_q = t->b_wb[b0v];
+	int m_raw = r0v > gv ? r0v : gv;
+	if (b0v > m_raw) m_raw = b0v;
+	int raw_mx = t->g_wb[m_raw];
+	if (raw_mx > 205) {
+		int wmx = r_q > g_q ? r_q : g_q;
+		if (b_q > wmx) wmx = b_q;
+		int cf = (raw_mx - 205) * 6;
+		if (cf > 256) cf = 256;
+		r_q += ((wmx - r_q) * cf) >> 8;
+		g_q += ((wmx - g_q) * cf) >> 8;
+		b_q += ((wmx - b_q) * cf) >> 8;
+	}
+	int ir = (415 * r_q - 123 * g_q - 36 * b_q) >> 7;
+	int ig = (-46 * r_q + 353 * g_q - 51 * b_q) >> 7;
+	int ib = (-10 * r_q - 87 * g_q + 353 * b_q) >> 7;
+	if ((unsigned)ir > 511u) ir = ir < 0 ? 0 : 511;
+	if ((unsigned)ig > 511u) ig = ig < 0 ? 0 : 511;
+	if ((unsigned)ib > 511u) ib = ib < 0 ? 0 : 511;
+	return 0xff000000u | ((uint32_t)t->gamma_lut[ir] << 16) |
+	       ((uint32_t)t->gamma_lut[ig] << 8) | t->gamma_lut[ib];
+}
+
+static void vf_worker_run(vf_task_t *t) {
+	uint8_t row0[8192], row1[8192];
+	uint8_t *out = t->out;
+	int out_stride = t->out_stride, out_w = t->out_w, out_h = t->out_h;
+	size_t stride = t->raw_stride;
+	uint64_t g_sum = 0;
+	double r_p4 = 0, g_p4 = 0, b_p4 = 0;
+	uint32_t g_cnt = 0, wb_cnt = 0;
+
+	if (t->is_rggb) {
+		size_t row_bytes = (size_t)(out_h - 1) * 5 + 2;
+		bool use_cache = (row_bytes <= sizeof(row0) && row_bytes <= stride);
+		for (int sy = t->y0; sy < t->y1; sy++) {
+			const uint8_t *r0 = t->in + (size_t)(sy * 4) * stride;
+			const uint8_t *r1 = r0 + stride;
+			const uint8_t *p0 = r0, *p1 = r1;
+			if (use_cache) {
+				memcpy(row0, r0, row_bytes);
+				memcpy(row1, r1, row_bytes);
+				p0 = row0;
+				p1 = row1;
+			}
+			int dx = out_w - 1 - sy;
+			uint8_t *dst = out + (size_t)dx * 4;
+			bool sample_y = ((sy & 7) == 0);
+			for (int sx = 0; sx < out_h; sx++) {
+				int r0v = p0[0], g0v = p0[1], g1v = p1[0], b0v = p1[1];
+				int gv = (g0v + g1v) >> 1;
+				*(uint32_t *)dst = vf_pack_px(r0v, gv, b0v, t);
+				dst += out_stride;
+				if (sample_y && (sx & 7) == 0) {
+					g_sum += (uint32_t)gv; g_cnt++;
+					if (gv > 24 && gv < 210 && r0v < 220 && b0v < 220) {
+						double fr = (r0v > 16 ? r0v - 16 : 0) * (1.0 / 239.0);
+						double fg = (gv > 16 ? gv - 16 : 0) * (1.0 / 239.0);
+						double fb = (b0v > 16 ? b0v - 16 : 0) * (1.0 / 239.0);
+						r_p4 += fr*fr*fr*fr; g_p4 += fg*fg*fg*fg; b_p4 += fb*fb*fb*fb;
+						wb_cnt++;
+					}
+				}
+				p0 += 5; p1 += 5;
+			}
+		}
+	} else {
+		size_t row_bytes = (size_t)((out_h + 1) / 2) * 5;
+		bool use_cache = (row_bytes <= sizeof(row0) && row_bytes <= stride);
+		for (int sy = t->y0; sy < t->y1; sy++) {
+			const uint8_t *r0 = t->in + (size_t)(sy * 2) * stride;
+			const uint8_t *r1 = r0 + stride;
+			const uint8_t *p0 = r0, *p1 = r1;
+			if (use_cache) {
+				memcpy(row0, r0, row_bytes);
+				memcpy(row1, r1, row_bytes);
+				p0 = row0;
+				p1 = row1;
+			}
+			int dx = t->is_front ? sy : (out_w - 1 - sy);
+			uint8_t *dst = out + (size_t)dx * 4;
+			bool sample_y = ((sy & 7) == 0);
+			for (int sx = 0; sx < out_h; sx += 2) {
+				int g0 = p0[0], r_0 = p0[1], b0 = p1[0], g1 = p1[1];
+				int g_a = (g0 + g1) >> 1;
+				*(uint32_t *)dst = vf_pack_px(r_0, g_a, b0, t);
+				dst += out_stride;
+				int g2 = p0[2], r_1 = p0[3], b1 = p1[2], g3 = p1[3];
+				int g_b = (g2 + g3) >> 1;
+				*(uint32_t *)dst = vf_pack_px(r_1, g_b, b1, t);
+				dst += out_stride;
+				if (sample_y && (sx & 7) == 0) {
+					g_sum += (uint32_t)g_a; g_cnt++;
+					if (g_a > 24 && g_a < 210) {
+						double fr = (r_0 > 16 ? r_0 - 16 : 0) * (1.0 / 239.0);
+						double fg = (g_a > 16 ? g_a - 16 : 0) * (1.0 / 239.0);
+						double fb = (b0 > 16 ? b0 - 16 : 0) * (1.0 / 239.0);
+						r_p4 += fr*fr*fr*fr; g_p4 += fg*fg*fg*fg; b_p4 += fb*fb*fb*fb;
+						wb_cnt++;
+					}
+				}
+				p0 += 5; p1 += 5;
+			}
+		}
+	}
+	t->g_sum = g_sum; t->g_cnt = g_cnt;
+	t->r_p4 = r_p4; t->g_p4 = g_p4; t->b_p4 = b_p4;
+	t->wb_cnt = wb_cnt;
+}
+
+static void *vf_worker_thread(void *arg) {
+	int idx = (int)(intptr_t)arg;
+	int my_gen = 0;
+	for (;;) {
+		pthread_mutex_lock(&vf_pool.mu);
+		while (vf_pool.gen == my_gen)
+			pthread_cond_wait(&vf_pool.cv_start, &vf_pool.mu);
+		my_gen = vf_pool.gen;
+		pthread_mutex_unlock(&vf_pool.mu);
+
+		vf_worker_run(&vf_pool.tasks[idx]);
+
+		pthread_mutex_lock(&vf_pool.mu);
+		if (++vf_pool.done_cnt == 3)
+			pthread_cond_signal(&vf_pool.cv_done);
+		pthread_mutex_unlock(&vf_pool.mu);
+	}
+	return NULL;
+}
+
+static void bayer_mipi10p_frame(const uint8_t *in) {
+	double ev = pow(2.0, (ui.ctl[4] - 6) * 0.45);
+	bool is_rggb = (src.pixfmt == V4L2_PIX_FMT_SRGGB10P);
+	float prior_r = is_rggb ? 1.92f : 1.65f, prior_b = is_rggb ? 1.60f : 1.50f;
+	static double live_rg = 1.92, live_bg = 1.60;
+	static const float wb[5][2] = {
+		{ 1.92f, 1.60f }, { 2.08f, 1.42f }, { 1.90f, 1.62f }, { 1.62f, 1.80f }, { 2.25f, 1.24f },
+	};
+	float kr = (ui.ctl[0] == 0) ? (float)live_rg : wb[ui.ctl[0]][0];
+	float kb = (ui.ctl[0] == 0) ? (float)live_bg : wb[ui.ctl[0]][1];
+
+	static uint8_t gamma_lut[512];
+	static bool lut_init = false;
+	if (!lut_init) {
+		for (int i = 0; i < 512; i++) {
+			float x = i / 511.0f;
+			float y = camss_lin_to_srgb(camss_filmic_curve(x * 1.45f));
+			gamma_lut[i] = camss_clamp_u8(y * 255.0f);
+		}
+		lut_init = true;
+	}
+
+	if (!vf_pool.inited) {
+		for (int i = 0; i < 3; i++) {
+			pthread_create(&vf_pool.th[i], NULL, vf_worker_thread, (void *)(intptr_t)i);
+			pthread_detach(vf_pool.th[i]);
+		}
+		vf_pool.inited = true;
+	}
+
+	static int16_t r_wb[256], g_wb[256], b_wb[256];
+	float fev = (float)ev * (1.0f / 239.0f);
+	for (int v = 0; v < 256; v++) {
+		float lv = (v > 16 ? (float)(v - 16) : 0.0f) * fev * 256.0f;
+		g_wb[v] = (int16_t)lroundf(lv);
+		r_wb[v] = (int16_t)lroundf(lv * kr);
+		b_wb[v] = (int16_t)lroundf(lv * kb);
+	}
+
+	uint8_t *out = (uint8_t *)cairo_image_surface_get_data(src.frame);
+	int out_stride = cairo_image_surface_get_stride(src.frame);
+	int out_w = src.w, out_h = src.h;
+
+	for (int i = 0; i < 4; i++) {
+		vf_pool.tasks[i] = (vf_task_t){
+			.in = in, .out = out,
+			.out_stride = out_stride, .out_w = out_w, .out_h = out_h,
+			.raw_stride = src.stride, .is_rggb = is_rggb, .is_front = ui.front,
+			.r_wb = r_wb, .g_wb = g_wb, .b_wb = b_wb, .gamma_lut = gamma_lut,
+			.y0 = (out_w * i) / 4,
+			.y1 = (out_w * (i + 1)) / 4,
+		};
+	}
+
+	pthread_mutex_lock(&vf_pool.mu);
+	vf_pool.done_cnt = 0;
+	vf_pool.gen++;
+	pthread_cond_broadcast(&vf_pool.cv_start);
+	pthread_mutex_unlock(&vf_pool.mu);
+
+	vf_worker_run(&vf_pool.tasks[3]);
+
+	pthread_mutex_lock(&vf_pool.mu);
+	while (vf_pool.done_cnt < 3)
+		pthread_cond_wait(&vf_pool.cv_done, &vf_pool.mu);
+	pthread_mutex_unlock(&vf_pool.mu);
+
+	uint64_t g_sum = 0;
+	double r_p4 = 0, g_p4 = 0, b_p4 = 0;
+	uint32_t g_cnt = 0, wb_cnt = 0;
+	for (int i = 0; i < 4; i++) {
+		g_sum += vf_pool.tasks[i].g_sum;
+		g_cnt += vf_pool.tasks[i].g_cnt;
+		r_p4 += vf_pool.tasks[i].r_p4;
+		g_p4 += vf_pool.tasks[i].g_p4;
+		b_p4 += vf_pool.tasks[i].b_p4;
+		wb_cnt += vf_pool.tasks[i].wb_cnt;
+	}
+
+	if (wb_cnt > 40) {
+		double rp = pow(r_p4 / wb_cnt, 0.25), gp = pow(g_p4 / wb_cnt, 0.25), bp = pow(b_p4 / wb_cnt, 0.25);
+		float trg = camss_clampf((float)(gp / (rp > 0.01 ? rp : 0.01)), 1.35f, 2.55f) * 0.70f + prior_r * 0.30f;
+		float tbg = camss_clampf((float)(gp / (bp > 0.01 ? bp : 0.01)), 1.20f, 2.35f) * 0.70f + prior_b * 0.30f;
+		live_rg = live_rg * 0.88 + trg * 0.12;
+		live_bg = live_bg * 0.88 + tbg * 0.12;
+	}
+
+	if (is_rggb && src.vcm_fd >= 0 && ui.ctl[1] == 0 && (src.af_phase == 1 || src.af_phase == 2)) {
+		if (src.af_wait > 0) {
+			src.af_wait--;
+		} else {
+			double sc = camss_vcm_sharpness(in, src.stride, src.raw_w, src.raw_h,
+				src.pixfmt, src.af_tap_x, src.af_tap_y);
+			if (sc > src.af_best_score) {
+				src.af_best_score = sc;
+				src.af_best_pos = src.af_pos;
+			}
+			if (src.af_phase == 1) {
+				src.af_pos += 60;
+				if (src.af_pos <= 760) {
+					camss_vcm_set(src.vcm_fd, src.af_pos);
+					src.af_wait = 1;
+				} else {
+					src.af_fine_lo = src.af_best_pos - 56;
+					if (src.af_fine_lo < 80) src.af_fine_lo = 80;
+					src.af_fine_hi = src.af_best_pos + 56;
+					if (src.af_fine_hi > 880) src.af_fine_hi = 880;
+					src.af_pos = src.af_fine_lo;
+					src.af_best_score = -1.0;
+					src.af_phase = 2;
+					camss_vcm_set(src.vcm_fd, src.af_pos);
+					src.af_wait = 1;
+				}
+			} else {
+				src.af_pos += 14;
+				if (src.af_pos <= src.af_fine_hi) {
+					camss_vcm_set(src.vcm_fd, src.af_pos);
+					src.af_wait = 1;
+				} else {
+					camss_vcm_set(src.vcm_fd, src.af_best_pos);
+					src.af_pos = src.af_best_pos;
+					src.af_phase = 3;
+					ui.focusing = false;
+					ui.focused = true;
+					src.af_locked_at = zmc_now_ms();
+					chrome_redraw_mark();
+				}
+			}
+		}
+	}
+	cairo_surface_mark_dirty(src.frame);
+	src.rev++;
+
+	/* Hardware exposure & gain control */
+	if (src.subdev_fd >= 0) {
+		int exp_min = 8, exp_max = is_rggb ? 3170 : 2016;
+		int gain_min = is_rggb ? 0 : 128, gain_max = is_rggb ? 480 : 2047;
+		int base_gain = is_rggb ? 64 : 160;
+		static const int ov_iso[7] = { 0, 128, 256, 512, 1024, 1536, 2047 };
+		static const int imx_iso[7] = { 0, 0, 256, 384, 448, 464, 480 };
+		static const int ov_shut[10] = { 0, 2016, 2016, 1800, 1400, 1000, 450, 140, 40, 12 };
+		static const int imx_shut[10] = { 0, 3170, 3170, 2600, 2000, 1400, 700, 220, 60, 16 };
+		int want_exp = is_rggb ? imx_shut[ui.ctl[3]] : ov_shut[ui.ctl[3]];
+		int want_gain = is_rggb ? imx_iso[ui.ctl[2]] : ov_iso[ui.ctl[2]];
+		int want_auto_gain = (ui.ctl[2] == 0) ? 0 : 1;
+		if (want_exp == 0 || want_auto_gain == 0) {
+			double avg = g_cnt ? (double)g_sum / g_cnt : 64.0;
+			double target = 62.0 * pow(2.0, (ui.ctl[4] - 6) * 0.35);
+			if (target < 24.0) target = 24.0;
+			if (target > 140.0) target = 140.0;
+			if (fabs(avg - target) > 6.0) {
+				double ratio = target / (avg < 18.0 ? 18.0 : avg);
+				double step = 1.0 + (ratio - 1.0) * 0.25;
+				if (step > 1.35) step = 1.35;
+				if (step < 0.72) step = 0.72;
+				if (want_exp == 0 && want_auto_gain == 0) {
+					if (is_rggb) {
+						double cur_m = 512.0 / (512.0 - src.cur_gain);
+						double total = (double)src.cur_exp * cur_m * step;
+						if (total <= (double)exp_max * 1.25) {
+							want_gain = 64;
+							want_exp = (int)(total / (512.0 / (512.0 - 64.0)));
+						} else {
+							want_exp = exp_max;
+							double m = total / exp_max;
+							if (m < 1.0) m = 1.0;
+							if (m > 16.0) m = 16.0;
+							want_gain = (int)(512.0 - 512.0 / m);
+						}
+					} else {
+						double total = (double)src.cur_exp * src.cur_gain * step;
+						if (total <= (double)exp_max * base_gain) {
+							want_gain = base_gain;
+							want_exp = (int)(total / base_gain);
+						} else {
+							want_exp = exp_max;
+							want_gain = (int)(total / exp_max);
+						}
+					}
+				} else if (want_exp == 0) {
+					want_exp = (int)(src.cur_exp * step);
+				} else {
+					if (is_rggb) {
+						double m = (512.0 / (512.0 - src.cur_gain)) * step;
+						if (m < 1.0) m = 1.0;
+						if (m > 16.0) m = 16.0;
+						want_gain = (int)(512.0 - 512.0 / m);
+					} else {
+						want_gain = (int)(src.cur_gain * step);
+					}
+				}
+			} else {
+				if (want_exp == 0) want_exp = src.cur_exp;
+				if (want_auto_gain == 0) want_gain = src.cur_gain;
+			}
+		}
+		if (want_exp < exp_min) want_exp = exp_min;
+		if (want_exp > exp_max) want_exp = exp_max;
+		if (want_gain < gain_min) want_gain = gain_min;
+		if (want_gain > gain_max) want_gain = gain_max;
+		if (abs(want_exp - src.cur_exp) >= 4) {
+			src.cur_exp = want_exp;
+			subdev_set_ctrl(V4L2_CID_EXPOSURE, src.cur_exp);
+		}
+		if (abs(want_gain - src.cur_gain) >= (is_rggb ? 2 : 8)) {
+			src.cur_gain = want_gain;
+			subdev_set_ctrl(V4L2_CID_ANALOGUE_GAIN, src.cur_gain);
+		}
+	}
+}
+
 static void v4l2_ready(int fd, void *data) {
+	(void)data;
+	if (src.mplane) {
+		struct v4l2_plane planes[1];
+		memset(planes, 0, sizeof(planes));
+		struct v4l2_buffer b = {
+			.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+			.memory = V4L2_MEMORY_MMAP,
+			.length = 1,
+			.m.planes = planes,
+		};
+		if (ioctl(fd, VIDIOC_DQBUF, &b) != 0) {
+			return;
+		}
+		if (b.index >= (unsigned)src.nbuf) return;
+		if (!(b.flags & V4L2_BUF_FLAG_ERROR) &&
+				planes[0].bytesused >= src.stride * src.raw_h &&
+				src.buf[b.index].len >= src.stride * src.raw_h) {
+			bayer_mipi10p_frame((const uint8_t *)src.buf[b.index].start);
+		}
+		ioctl(fd, VIDIOC_QBUF, &b);
+		frame_arrived();
+		zmc_present();
+		return;
+	}
 	struct v4l2_buffer b;
 	memset(&b, 0, sizeof(b));
 	b.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -1990,6 +2649,7 @@ int main(int argc, char **argv) {
 	mkdir(roll_dir, 0755);	/* captures fail quietly without it */
 	int dial_arg = -1;
 	const char *out_png = NULL;
+	const char *capture_test_jpg = NULL;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--device") && i + 1 < argc) {
 			device_path = argv[++i];
@@ -2001,6 +2661,8 @@ int main(int argc, char **argv) {
 			replay_rate = atof(argv[++i]);
 		} else if (!strcmp(argv[i], "--render") && i + 1 < argc) {
 			out_png = argv[++i];
+		} else if (!strcmp(argv[i], "--capture-test") && i + 1 < argc) {
+			capture_test_jpg = argv[++i];
 		} else if (!strcmp(argv[i], "dial") && i + 1 < argc) {
 			dial_arg = atoi(argv[++i]);
 		} else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
@@ -2015,8 +2677,37 @@ int main(int argc, char **argv) {
 		if (dial_arg < -1 || dial_arg >= N_CONTROLS) return 2;
 		return render_png(out_png, dial_arg);
 	}
-	if (!device_path && !replay_path && access("/dev/video0", R_OK | W_OK) == 0) {
-		device_path = "/dev/video0";
+	if (!device_path && !replay_path) {
+		if (access("/dev/video1", R_OK | W_OK) == 0 && subdev_exists("imx486"))
+			device_path = "/dev/video1";
+		else if (access("/dev/video0", R_OK | W_OK) == 0)
+			device_path = "/dev/video0";
+	}
+	if (capture_test_jpg) {
+		if (!device_path || !v4l2_open(device_path) || !src.mplane) {
+			fprintf(stderr, "capture-test: failed to open %s\n", device_path ? device_path : "none");
+			return 1;
+		}
+		for (int f = 0; f < 46; f++) {
+			struct pollfd pfd = { .fd = src.fd, .events = POLLIN };
+			if (poll(&pfd, 1, 500) > 0) v4l2_ready(src.fd, NULL);
+			if (src.af_phase == 3 && f >= 14) break;
+		}
+		printf("af-status: vcm_fd=%d phase=%d pos=%d best_score=%.3f\n",
+			src.vcm_fd, src.af_phase, src.af_pos, src.af_best_score);
+		void *ptrs[4] = {0};
+		for (int i = 0; i < src.nbuf && i < 4; i++) ptrs[i] = src.buf[i].start;
+		CamssBurst *b = camss_capture_burst(src.fd, src.subdev_fd, ptrs, src.nbuf,
+			src.raw_w, src.raw_h, src.stride, src.pixfmt, ui.front,
+			src.cur_exp, src.cur_gain, 0, 0, 1.0);
+		CamssResult cr = {0};
+		bool ok = b && camss_process_to_jpeg(b, capture_test_jpg, &cr);
+		camss_burst_free(b);
+		source_stop();
+		printf("capture-test: ok=%d mode=%s frames=%d res=%dx%d exp=%d gain=%d awb=(%.2f,%.2f) trim=%.2f ms=%.1f\n",
+			ok ? 1 : 0, cr.is_hdr ? "HDR3" : "BURST4", cr.nframes, cr.out_w, cr.out_h,
+			src.cur_exp, src.cur_gain, cr.r_gain, cr.b_gain, cr.auto_trim, cr.proc_ms);
+		return ok ? 0 : 1;
 	}
 	int status = zmc_run(&camera, 0);
 	record_stop(NULL);

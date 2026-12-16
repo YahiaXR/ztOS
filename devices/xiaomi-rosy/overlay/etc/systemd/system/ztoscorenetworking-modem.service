@@ -1,0 +1,11 @@
+[Unit]
+Description=Qualcomm MSM8953 modem QRTR/QMI bring-up and ModemManager activation
+After=multi-user.target
+
+[Service]
+ExecStart=/usr/local/sbin/ztoscorenetworking-modem
+Restart=on-failure
+RestartSec=20
+
+[Install]
+WantedBy=graphical.target

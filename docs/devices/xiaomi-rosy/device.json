@@ -1,0 +1,254 @@
+{
+  "id": "xiaomi-rosy",
+  "name": "Redmi 5",
+  "maker": "Xiaomi",
+  "model": "MDG1 / MDE1",
+  "codename": "rosy",
+  "maintainer": "Soulflake",
+  "contact": "@YahiaXR (GitHub)",
+  "added": "2026-12-16",
+  "summary": "Runs ztOS cleanly on mainline Linux 7.1.3-msm8953 via lk2nd. Hardware-accelerated Adreno 506 (freedreno), Wi-Fi, Bluetooth, AW87319 speaker, ModemManager + Q6Voice calls/SMS, and IMX486/OV5675 CAMSS cameras with VCM autofocus work. No Waydroid (kernel lacks binderfs).",
+  "photo": "photo.jpg",
+  "photo_caption": "ztOS running on Xiaomi Redmi 5 (rosy)",
+  "specs": [
+    [
+      "SoC",
+      "Qualcomm Snapdragon 450 (MSM8953)"
+    ],
+    [
+      "CPU",
+      "8× Cortex-A53"
+    ],
+    [
+      "GPU",
+      "Adreno 506 (freedreno, OpenGL ES 3.1)"
+    ],
+    [
+      "RAM",
+      "2 or 3 GB"
+    ],
+    [
+      "Storage",
+      "16 or 32 GB eMMC + microSD"
+    ],
+    [
+      "Display",
+      "5.7″ IPS LCD 720×1440"
+    ],
+    [
+      "Battery",
+      "3300 mAh"
+    ],
+    [
+      "Cameras",
+      "12 MP Sony IMX486 rear + 5 MP OV5675 front"
+    ],
+    [
+      "Kernel",
+      "linux-postmarketos-qcom-msm8953 7.1.3 (mainline)"
+    ],
+    [
+      "Released",
+      "2017"
+    ]
+  ],
+  "install": {
+    "markdown": "> **This wipes the phone.** All existing Android data on `userdata` will be erased. Make a backup before proceeding. Bootloader, persist, and EFS (IMEI) partitions are not touched.\n\n## Step 0: Building the image\n\nClone this repository on its `port/xiaomi-rosy` branch alongside `postmarketOS/pmaports` and build inside an Arch Linux ARM / `aarch64` environment (or with `ztConflo`):\n\n```sh\ngit clone -b port/xiaomi-rosy https://github.com/YahiaXR/ztOS.git\ngit clone https://gitlab.postmarketos.org/postmarketOS/pmaports.git\n```\n\nThe clean device layer lives at `devices/xiaomi-rosy/` (with `device.toml`, `packages.txt`, `layer.sh`, `userspace/aw87319.c`, `vendor/ztos/manifest.toml`, and `overlay/`), and MSM8953 ModemManager/Q6Voice + CAMSS camera driver support lives in `ztmetro/modemd/ztoscorenetworkingd-mm.c` and `ztmetro/camera/camss-isp.h`.\n\nOn the target rootfs, ensure `rmtfs-git` and `qrtr-git` plus the packages in `devices/xiaomi-rosy/packages.txt` are installed, run `devices/xiaomi-rosy/layer.sh` (which compiles `aw87319` and `ztoscorenetworkingd-mm`), and enable the units listed in `devices/xiaomi-rosy/vendor/ztos/systemd/90-ztos-vendor.preset`.\n\n## Step 1: Unlock the bootloader\n\n1. Enable Developer Options on MIUI/Android and turn on **OEM unlocking** and USB debugging.\n2. Reboot to fastboot (**Volume Down + Power**) and unlock using Xiaomi's Mi Unlock tool (or `fastboot oem unlock` if already authorised).\n\n## Step 2: Flash `lk2nd`\n\nFlash `lk2nd-msm8953` once to the `boot` partition from fastboot:\n\n```sh\nfastboot flash boot lk2nd-msm8953.img\n```\n\n## Step 3: Flash ztOS `rootfs.img`\n\nStill in fastboot, flash the ztOS root filesystem image to `userdata` and reboot:\n\n```sh\nfastboot -S 256M flash userdata rootfs.img\nfastboot reboot\n```\n\n`lk2nd` will boot the `7.1.3-msm8953` mainline kernel via `extlinux.conf` into ztMETRO."
+  },
+  "features": [
+    {
+      "category": "Boot",
+      "feature": "Booting from internal storage",
+      "status": "working",
+      "notes": "Chain-loaded via lk2nd-msm8953"
+    },
+    {
+      "category": "Display",
+      "feature": "Panel",
+      "status": "working",
+      "notes": "720×1440 DSI at 1.67× scale"
+    },
+    {
+      "category": "Display",
+      "feature": "Brightness",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Display",
+      "feature": "GPU",
+      "status": "working",
+      "notes": "Adreno 506 (freedreno, OpenGL ES 3.1)"
+    },
+    {
+      "category": "Input",
+      "feature": "Touchscreen",
+      "status": "working",
+      "notes": "FocalTech FT5x06"
+    },
+    {
+      "category": "Input",
+      "feature": "Power and volume keys",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Input",
+      "feature": "Vibration",
+      "status": "working",
+      "notes": "spmi_haptics"
+    },
+    {
+      "category": "Power",
+      "feature": "CPU, frequency scaling",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Power",
+      "feature": "Battery and charging",
+      "status": "working",
+      "notes": "qcom-smbchg-usb fast charging up to 2 A"
+    },
+    {
+      "category": "Power",
+      "feature": "Sleep (suspend)",
+      "status": "working",
+      "notes": "s2idle"
+    },
+    {
+      "category": "Network",
+      "feature": "Wi-Fi",
+      "status": "working",
+      "notes": "WCN3620"
+    },
+    {
+      "category": "Network",
+      "feature": "Bluetooth",
+      "status": "working",
+      "notes": "WCN3620 (A2DP + HFP AG)"
+    },
+    {
+      "category": "Network",
+      "feature": "Mobile data",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Network",
+      "feature": "USB networking",
+      "status": "working",
+      "notes": "ssh alarm@172.16.42.1"
+    },
+    {
+      "category": "Modem",
+      "feature": "SIM and signal",
+      "status": "working",
+      "notes": "QMI/QRTR + ModemManager"
+    },
+    {
+      "category": "Modem",
+      "feature": "SMS",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Modem",
+      "feature": "Calls",
+      "status": "working",
+      "notes": "Q6Voice hw:0,4 hostless PCM + earpiece/speaker routing"
+    },
+    {
+      "category": "Audio",
+      "feature": "Speaker",
+      "status": "working",
+      "notes": "AW87319 userspace amplifier driver + UCM2"
+    },
+    {
+      "category": "Audio",
+      "feature": "Earpiece",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Audio",
+      "feature": "Microphone",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Audio",
+      "feature": "Headphones",
+      "status": "working",
+      "notes": "3.5 mm jack"
+    },
+    {
+      "category": "Sensors",
+      "feature": "Ambient light",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Sensors",
+      "feature": "Accelerometer, gyroscope",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Sensors",
+      "feature": "Proximity",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Camera",
+      "feature": "Cameras",
+      "status": "working",
+      "notes": "Rear IMX486 (12 MP + VCM autofocus) and front OV5675 (5 MP) via CAMSS Bayer ISP"
+    },
+    {
+      "category": "Location",
+      "feature": "GPS",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Hardware",
+      "feature": "Notification LED",
+      "status": "working",
+      "notes": "white:indicator"
+    },
+    {
+      "category": "Software",
+      "feature": "ztMETRO",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Software",
+      "feature": "Android apps (Waydroid)",
+      "status": "broken",
+      "notes": "kernel lacks CONFIG_ANDROID_BINDERFS"
+    },
+    {
+      "category": "Software",
+      "feature": "ztOSIAL (ztos-ial test)",
+      "status": "working",
+      "notes": "Generic backends verified"
+    }
+  ],
+  "notes": [
+    {
+      "title": "No SIM PIN prompt",
+      "text": "If your SIM has a PIN lock, unlock it with sudo mmcli -i any --pin=XXXX."
+    },
+    {
+      "title": "Clock syncs after connecting to Wi-Fi",
+      "text": "The clock resets on cold boot until systemd-timesyncd syncs over Wi-Fi."
+    },
+    {
+      "title": "AW87319 speaker amplifier",
+      "text": "Initialized at boot by aw87319.service and switched automatically on/off by ALSA UCM2 (HiFi.conf)."
+    }
+  ]
+}
