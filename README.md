@@ -6,7 +6,17 @@ This fork tracks the Redmi 5 (`xiaomi-rosy`) device bring-up, kernel, drivers, a
 
 > **Beta notice:** Your warranty is now void. Back up your stock partitions (`persist`, `modem`, `fsg`, `fsc`, `modemst1`, `modemst2`) before flashing or modifying partitions. You assume all risk.
 
-**Jump to:** [Port Structure](#port-structure) · [Device Specs](#device-specs) · [Status](#status) · [System Components](#system-components) · [Submitting to devices.ztos.online](#submitting-to-devicesztosonline) · [License](#license)
+**Jump to:** [Screenshots](#screenshots) · [Port Structure](#port-structure) · [Device Specs](#device-specs) · [Status](#status) · [System Components](#system-components) · [License](#license)
+
+---
+
+## Screenshots
+
+| Lock screen | Start | Action center | About |
+|---|---|---|---|
+| ![Lock screen](devices/xiaomi-rosy/screenshots/lock-screen.jpg) | ![Start](devices/xiaomi-rosy/screenshots/start.jpg) | ![Action center](devices/xiaomi-rosy/screenshots/action-center.png) | ![About](devices/xiaomi-rosy/screenshots/about.jpg) |
+
+---
 
 ---
 
@@ -66,9 +76,10 @@ Xiaomi Redmi 5 (`xiaomi-rosy`, Snapdragon 450 `msm8953`), Linux `7.1.3-msm8953`.
 | Network | Bluetooth | Works | WCN3620 (`zrn-bluetooth` + PipeWire A2DP / HFP AG) |
 | Network | USB networking | Works | `ssh alarm@172.16.42.1` |
 | Storage | Internal eMMC + microSD | Works | Rootfs on `userdata`, microSD card supported |
-| Sensors & LED | Ambient light, accel, gyro, notification LED | Works | Generic `ztOSIAL` backends; `white:indicator` sysfs LED permissions |
+| Sensors & LED | Ambient light, proximity, accel, gyro, notification LED | Works | Generic `ztOSIAL` backends (`stk3310`, `bmi120`, `white:indicator` sysfs LED) |
+| Flashlight | Rear torch LED | Works | `PMI8950` SPMI direct controller (`ztos-torch`) |
 | Waydroid | Android apps | Broken | Kernel lacks `CONFIG_ANDROID_BINDERFS` |
-| Other | Mobile data, proximity, GPS | Untested | Modem data/proximity/GPS not yet verified |
+| Other | Mobile data, GPS | Untested | Cellular data APN and GNSS daemon not yet tested |
 
 ### Software
 
@@ -95,14 +106,6 @@ Xiaomi Redmi 5 (`xiaomi-rosy`, Snapdragon 450 `msm8953`), Linux `7.1.3-msm8953`.
 | `ztos-torch` / `ztos-charger` | PMI8950 SPMI rear torch controller and framebuffer offline charging UI (`devices/xiaomi-rosy/userspace/`) |
 | `zrnperfd` / `zrnmetrocore` | MSM8953 touch/GPU boost (`zrnperfd.c`), frame-resampling touch & pixel-snapped scroll (`zrnmetrocore.c`), zram/sysctl tuning |
 | `ztosial` | ztOS Interface Abstraction Layer (`devices/xiaomi-rosy/vendor/ztos/manifest.toml` + `generic.py` hardware probes) |
-
----
-
-## Submitting to devices.ztos.online
-
-1. Place a real photo of your Redmi 5 running stock ztOS at `docs/devices/xiaomi-rosy/photo.jpg` (JPEG/PNG/WebP under 3 MB).
-2. Add `"xiaomi-rosy"` to `docs/devices/index.json` (or submit directly using the **Add your port** form on [devices.ztos.online](https://devices.ztos.online/) with the metadata in [`docs/devices/xiaomi-rosy/device.json`](docs/devices/xiaomi-rosy/device.json)).
-3. Open a pull request to `Zerone-Laboratories/ztOS` from `port/xiaomi-rosy` (leaving unrelated feature branches separate).
 
 ---
 
